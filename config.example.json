@@ -1,0 +1,54 @@
+{
+  "app_title": "KK Game Box",
+  "host_label": "Gaming Host",
+  "brand_icon_path": "",
+  "config_dir": "/storage/.config/kk-game-box",
+  "cache_dir": "/storage/.cache/kk-game-box",
+  "moonlight_cert_dir": "/storage/.cache/moonlight",
+  "moonlight_bin": "/usr/bin/moonlight",
+  "gamecontrollerdb_path": "/storage/.config/SDL-GameControllerDB/gamecontrollerdb.txt",
+  "wifi_interface": "wlan0",
+  "retro_command": "/usr/bin/emulationstation --log-path /var/log --no-splash",
+  "retro_es_systems_cfg": "/usr/config/emulationstation/es_systems.cfg",
+  "retro_roms_dirs": [
+    "/storage/roms",
+    "/storage/games-internal/roms"
+  ],
+  "retro_video_previews": true,
+  "retro_video_muted": false,
+  "download_storage_mode": "auto",
+  "wake_api_base": "",
+  "wake_token": "",
+  "retro_api_base": "",
+  "retro_token": "",
+  "retro_store_enabled": true,
+  "wake_eta_secs": 90,
+  "streaming_tab_mode": "auto",
+  "quality_preset": "Auto",
+  "custom_bitrate_kbps": 0,
+  "target_fps": 60,
+  "show_stats_hud": false,
+  "show_launch_osd": true,
+  "servers": [
+    {
+      "id": "pc1",
+      "label": "PC 1",
+      "vm_name": "gaming-pc-1",
+      "host": "192.168.1.50",
+      "http_port": 47989,
+      "https_port": 47984,
+      "mac": "AA:BB:CC:DD:EE:01",
+      "accent_rgb": 2282478
+    },
+    {
+      "id": "pc2",
+      "label": "PC 2",
+      "vm_name": "gaming-pc-2",
+      "host": "192.168.1.51",
+      "http_port": 48009,
+      "https_port": 48004,
+      "mac": "AA:BB:CC:DD:EE:02",
+      "accent_rgb": 3462041
+    }
+  ]
+}

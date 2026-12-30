@@ -1,0 +1,9 @@
+build/
+*.o
+*.png
+!assets/logo-icon.png
+!docs/images/*.png
+__pycache__/
+*.pyc
+.DS_Store
+compile_commands.json

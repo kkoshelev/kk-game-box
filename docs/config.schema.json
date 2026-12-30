@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kkoshelev/kk-game-box/docs/config.schema.json",
+  "title": "KK Game Box Configuration",
+  "type": "object",
+  "required": ["servers"],
+  "properties": {
+    "app_title": {
+      "type": "string",
+      "default": "KK Game Box",
+      "description": "Display title shown in top bar, window title, and notifications."
+    },
+    "host_label": {
+      "type": "string",
+      "default": "Server",
+      "description": "Friendly name of the host/PC shown in wake and sleeping banners (e.g. 'Gaming PC', 'Home Server')."
+    },
+    "brand_icon_path": {
+      "type": "string",
+      "default": "",
+      "description": "Optional absolute path to a custom PNG icon (e.g. '/storage/.config/kk-game-box/brand-icon.png'). Falls back to bundled logo-icon.png."
+    },
+    "config_dir": {
+      "type": "string",
+      "default": "/storage/.config/kk-game-box"
+    },
+    "cache_dir": {
+      "type": "string",
+      "default": "/storage/.cache/kk-game-box"
+    },
+    "moonlight_cert_dir": {
+      "type": "string",
+      "default": "/storage/.cache/moonlight",
+      "description": "Directory containing paired client.pem, key.pem, and uniqueid.dat."
+    },
+    "moonlight_bin": {
+      "type": "string",
+      "default": "/usr/bin/moonlight"
+    },
+    "gamecontrollerdb_path": {
+      "type": "string",
+      "default": "/storage/.config/SDL-GameControllerDB/gamecontrollerdb.txt"
+    },
+    "hotkey_menu_key": {
+      "type": "string",
+      "default": "",
+      "description": "Optional Linux evdev key name/code for dedicated [F] menu button (e.g. 'BTN_TR2', 'KEY_F1'). Falls back to KK_HOTKEY_MENU_KEY env or BTN_BACK/KEY_F1/KEY_HOMEPAGE."
+    },
+    "hotkey_select_key": {
+      "type": "string",
+      "default": "",
+      "description": "Optional Linux evdev key name/code for SELECT in Hold SELECT+START combo. Falls back to KK_HOTKEY_SELECT_KEY env, ROCKNIX system.cfg key.hotkey.b, or BTN_SELECT."
+    },
+    "hotkey_start_key": {
+      "type": "string",
+      "default": "",
+      "description": "Optional Linux evdev key name/code for START in Hold SELECT+START combo. Falls back to KK_HOTKEY_START_KEY env, ROCKNIX system.cfg key.hotkey.c, or BTN_START."
+    },
+    "wifi_interface": {
+      "type": "string",
+      "default": "wlan0",
+      "description": "Linux Wi-Fi interface name passed to nmcli."
+    },
+    "retro_command": {
+      "type": "string",
+      "default": "/usr/bin/emulationstation --log-path /var/log --no-splash",
+      "description": "Command invoked by kk-game-box-session.sh when the user enters Advanced Mode / EmulationStation (exit code 42)."
+    },
+    "retro_es_systems_cfg": {
+      "type": "string",
+      "default": "/usr/config/emulationstation/es_systems.cfg",
+      "description": "Path to EmulationStation es_systems.cfg used for native Retro system discovery and default emulator/core lookup."
+    },
+    "retro_roms_dirs": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": ["/storage/roms", "/storage/games-internal/roms"],
+      "description": "Ordered ROM root directories scanned for native Retro games (e.g. TF2 card + internal boot-card storage)."
+    },
+    "retro_video_previews": {
+      "type": "boolean",
+      "default": true,
+      "description": "Enable in-app FFmpeg .mp4 video previews inside the Retro game list."
+    },
+    "retro_video_muted": {
+      "type": "boolean",
+      "default": false,
+      "description": "Mute Retro video preview audio by default (toggled live with X button)."
+    },
+    "download_storage_mode": {
+      "type": "string",
+      "enum": ["auto", "external", "internal"],
+      "default": "auto",
+      "description": "Target card for Game Store downloads: 'auto' (External TF2 first, spill automatically to Internal TF1 when full), 'external' (TF2 only), or 'internal' (TF1 only)."
+    },
+    "wake_api_base": {
+      "type": "string",
+      "default": "",
+      "description": "Optional base URL of a Companion Wake/Control API (e.g. 'https://stream.example.com'). Leave empty for Direct Mode."
+    },
+    "wake_token": {
+      "type": "string",
+      "default": "",
+      "description": "Optional Bearer token for the Companion API. Prefer storing in <config_dir>/wake_token (chmod 600) instead of config.json."
+    },
+    "retro_api_base": {
+      "type": "string",
+      "default": "",
+      "description": "Optional override base URL for the Retro Store API (/api/retro/*). Empty inherits wake_api_base."
+    },
+    "retro_token": {
+      "type": "string",
+      "default": "",
+      "description": "Optional override Bearer token for the Retro Store API. Prefer <config_dir>/retro_token (chmod 600) or inheriting wake_token."
+    },
+    "retro_store_enabled": {
+      "type": "boolean",
+      "default": true,
+      "description": "Show the (X) Game Store entry on the Retro tab whenever Wi-Fi is connected and a catalog base URL is configured."
+    },
+    "wake_eta_secs": {
+      "type": "integer",
+      "minimum": 10,
+      "maximum": 300,
+      "default": 90,
+      "description": "Estimated host wake/boot duration in seconds for the Wake progress bar."
+    },
+    "streaming_tab_mode": {
+      "type": "string",
+      "enum": ["auto", "show", "hide"],
+      "default": "auto",
+      "description": "Controls Streaming tab visibility: 'auto' (show only when Wi-Fi is connected and servers are configured), 'show' (always visible), or 'hide' (pure offline retro mode; disables background server sync)."
+    },
+    "quality_preset": {
+      "type": "string",
+      "enum": ["Auto", "Low", "Balanced", "High", "Max"],
+      "default": "Auto"
+    },
+    "custom_bitrate_kbps": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "Explicit bitrate in kbps; 0 uses the active quality_preset for the detected handheld."
+    },
+    "target_fps": {
+      "type": "integer",
+      "enum": [30, 60],
+      "default": 60
+    },
+    "show_stats_hud": {
+      "type": "boolean",
+      "default": false
+    },
+    "show_launch_osd": {
+      "type": "boolean",
+      "default": true
+    },
+    "servers": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "host"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Stable machine identifier matching Companion API vms[].id (e.g. 'pc1', 'pc2')."
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Short pill label displayed on game cards (e.g. 'PC 1', 'WIN 2')."
+          },
+          "vm_name": {
+            "type": "string",
+            "description": "Optional host/VM display name."
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "description": "LAN IP or WAN hostname (e.g. '192.168.1.50' or 'stream.example.com')."
+          },
+          "http_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "default": 47989
+          },
+          "https_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "default": 47984
+          },
+          "mac": {
+            "type": "string",
+            "default": "",
+            "description": "Optional MAC address ('AA:BB:CC:DD:EE:FF') for direct LAN Wake-on-LAN in Direct Mode."
+          },
+          "accent_rgb": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16777215,
+            "default": 2282478,
+            "description": "24-bit RGB integer accent color for fallback cover art."
+          }
+        }
+      }
+    }
+  }
+}
