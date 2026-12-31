@@ -93,6 +93,33 @@
       "default": "auto",
       "description": "Target card for Game Store downloads: 'auto' (External TF2 first, spill automatically to Internal TF1 when full), 'external' (TF2 only), or 'internal' (TF1 only)."
     },
+    "server_url": {
+      "type": "string",
+      "default": "",
+      "description": "Enrolled kk-game-server base URL (e.g. 'https://play.example.com')."
+    },
+    "enrolled_device_name": {
+      "type": "string",
+      "default": "",
+      "description": "Device name assigned during RFC 8628 server enrollment."
+    },
+    "tier_override": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3,
+      "default": 0,
+      "description": "Optional server-assigned hardware tier override (0 = auto-detect from device profile, 1-3 = override)."
+    },
+    "scope_retro": {
+      "type": "boolean",
+      "default": true,
+      "description": "Enrolled scope: Retro Game Store access."
+    },
+    "scope_streaming": {
+      "type": "boolean",
+      "default": true,
+      "description": "Enrolled scope: PC Streaming access."
+    },
     "wake_api_base": {
       "type": "string",
       "default": "",

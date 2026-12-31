@@ -533,6 +533,11 @@ void App::BeginGameLaunch(const GameEntry& game, const SystemSnapshot& snap, boo
   }
 
   if (srv_state && srv_state->ready) {
+    if (!opts_.demo_mode && !cfg_.wake_api_base.empty() && cfg_.scope_streaming &&
+        !srv_state->paired_locally) {
+      StartAutoPairHostsAsync(game.server_id, game);
+      return;
+    }
     LaunchStreamNow(game);
     return;
   }
@@ -703,8 +708,22 @@ void App::RunStreamingSessionLoop() {
     return;
   }
 
-  // If moonlight-embedded failed fast (e.g., Wi-Fi blip or refused connection), inform cleanly
+  // If moonlight failed fast (e.g., Wi-Fi blip, refused connection, or unpaired host), inform cleanly
   uint32_t ran_ms = SDL_GetTicks() - stream_started_ms;
+  if (exit_rc != 0) {
+    std::ifstream lf("/tmp/moonlight-stream.log");
+    std::string ltxt;
+    if (lf) {
+      std::ostringstream lss;
+      lss << lf.rdbuf();
+      ltxt = lss.str();
+    }
+    if (ltxt.find("has not been paired") != std::string::npos ||
+        ltxt.find("Not paired") != std::string::npos ||
+        ltxt.find("not paired") != std::string::npos) {
+      sync_->InvalidateServerPairing(active_stream_game_.server_id);
+    }
+  }
   if (ran_ms < 2500 && exit_rc != 0 && !fs::exists(kLastSessionPath)) {
     ui_.modal = ModalType::ErrorNotice;
     ui_.error_title = "Connection Interrupted";
@@ -969,6 +988,11 @@ void App::TickWakeModal() {
         return;
       }
       if (!wake_for_catalog_only_ && s.id == ui_.modal_game.server_id && s.ready) {
+        if (!opts_.demo_mode && !cfg_.wake_api_base.empty() && cfg_.scope_streaming &&
+            !s.paired_locally) {
+          StartAutoPairHostsAsync(ui_.modal_game.server_id, ui_.modal_game);
+          return;
+        }
         LaunchStreamNow(ui_.modal_game);
         return;
       }
@@ -1016,6 +1040,279 @@ void App::TickWifiAsync() {
     ui_.wifi_password.clear();
   }
   sync_->TriggerRefresh();
+  needs_redraw_ = true;
+}
+
+void App::StartEnrollmentFlow(const std::string& server_url) {
+  std::string url = server_url;
+  while (!url.empty() && std::isspace(static_cast<unsigned char>(url.front()))) url.erase(url.begin());
+  while (!url.empty() && std::isspace(static_cast<unsigned char>(url.back()))) url.pop_back();
+  if (url.empty()) {
+    ui_.modal = ModalType::ErrorNotice;
+    ui_.error_title = "Missing Server URL";
+    ui_.error_body = "Enter your KK Game Server address (e.g. https://play.example.com).";
+    return;
+  }
+  if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+    url = "https://" + url;
+  }
+
+  enroll_active_ = true;
+  enroll_server_url_ = url;
+  enroll_device_code_.clear();
+  enroll_interval_secs_ = 5;
+  enroll_expires_secs_ = 600;
+  enroll_started_ms_ = SDL_GetTicks();
+  enroll_last_poll_ms_ = 0;
+
+  ui_.modal = ModalType::EnrollCode;
+  ui_.enroll_user_code.clear();
+  ui_.enroll_verification_uri.clear();
+  ui_.enroll_verification_uri_complete.clear();
+  ui_.enroll_starting = true;
+  ui_.enroll_failed = false;
+  ui_.enroll_expires_remaining = 0;
+  ui_.enroll_status_line = "Contacting " + url + "...";
+  needs_redraw_ = true;
+
+  if (opts_.demo_mode) {
+    ui_.enroll_starting = false;
+    ui_.enroll_user_code = "ABCD-EFGH";
+    ui_.enroll_verification_uri = url + "/enroll";
+    ui_.enroll_verification_uri_complete = url + "/enroll?code=ABCD-EFGH";
+    ui_.enroll_expires_remaining = 582;
+    ui_.enroll_status_line = "Demo: Waiting for admin approval...";
+    return;
+  }
+
+  std::string model = device_.display_name;
+  int tier = device_.hardware_tier;
+  enroll_start_future_ = std::async(std::launch::async, [url, model, tier]() {
+    return SyncClient::StartEnrollment(url, model, tier, "0.2.1");
+  });
+}
+
+void App::TickEnrollmentAsync() {
+  if (!enroll_active_ || opts_.demo_mode) return;
+  if (ui_.modal != ModalType::EnrollCode) {
+    enroll_active_ = false;
+    return;
+  }
+
+  uint32_t now = SDL_GetTicks();
+
+  if (enroll_start_future_.valid() &&
+      enroll_start_future_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+    EnrollmentStartResult r = enroll_start_future_.get();
+    ui_.enroll_starting = false;
+    if (!r.ok) {
+      ui_.enroll_failed = true;
+      ui_.enroll_status_line = r.error_message.empty() ? "Could not start enrollment." : r.error_message;
+      enroll_active_ = false;
+      needs_redraw_ = true;
+      return;
+    }
+    enroll_device_code_ = r.device_code;
+    enroll_interval_secs_ = std::max(2, r.interval);
+    enroll_expires_secs_ = std::max(30, r.expires_in);
+    enroll_started_ms_ = now;
+    enroll_last_poll_ms_ = now;
+    ui_.enroll_user_code = r.user_code;
+    ui_.enroll_verification_uri = r.verification_uri;
+    ui_.enroll_verification_uri_complete = r.verification_uri_complete;
+    ui_.enroll_expires_remaining = enroll_expires_secs_;
+    ui_.enroll_status_line = "Waiting for approval in Web Admin...";
+    needs_redraw_ = true;
+    return;
+  }
+
+  if (enroll_device_code_.empty()) return;
+
+  int elapsed_s = static_cast<int>((now - enroll_started_ms_) / 1000);
+  int rem_s = std::max(0, enroll_expires_secs_ - elapsed_s);
+  if (rem_s != ui_.enroll_expires_remaining) {
+    ui_.enroll_expires_remaining = rem_s;
+    needs_redraw_ = true;
+  }
+  if (rem_s <= 0) {
+    ui_.enroll_failed = true;
+    ui_.enroll_status_line = "Enrollment code expired. Press (B) and try again.";
+    enroll_active_ = false;
+    needs_redraw_ = true;
+    return;
+  }
+
+  if (enroll_poll_future_.valid() &&
+      enroll_poll_future_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+    EnrollmentPollResult pr = enroll_poll_future_.get();
+    if (pr.status == "approved" && pr.has_provisioning) {
+      enroll_active_ = false;
+      if (ApplyEnrollmentProvisioning(&cfg_, pr.provisioning, opts_.config_path)) {
+        sync_->UpdateConfig(cfg_);
+        if (store_) store_->UpdateConfig(cfg_, EffectiveHardwareTier(cfg_, device_));
+        if (downloads_) downloads_->UpdateConfig(cfg_);
+        ui_.modal = ModalType::None;
+        std::string dname = cfg_.enrolled_device_name.empty() ? "this console" : cfg_.enrolled_device_name;
+        ui_.server_status_banner = "Enrolled as " + dname +
+                                   (cfg_.scope_streaming ? " (Retro + Streaming)" : " (Retro Store)");
+        sync_->TriggerRefresh(/*include_apps=*/true);
+      } else {
+        ui_.enroll_failed = true;
+        ui_.enroll_status_line = "Approved, but failed to save config/token to disk.";
+      }
+      needs_redraw_ = true;
+      return;
+    } else if (pr.status == "denied") {
+      enroll_active_ = false;
+      ui_.enroll_failed = true;
+      ui_.enroll_status_line = "Enrollment request was denied by the server admin.";
+      needs_redraw_ = true;
+      return;
+    } else if (pr.status == "expired") {
+      enroll_active_ = false;
+      ui_.enroll_failed = true;
+      ui_.enroll_status_line = "Enrollment code expired. Press (B) and start a new code.";
+      needs_redraw_ = true;
+      return;
+    } else if (pr.status == "slow_down") {
+      enroll_interval_secs_ = std::min(30, enroll_interval_secs_ + 5);
+    } else if (pr.status == "error" && !pr.error_message.empty()) {
+      ui_.enroll_status_line = "Waiting... (" + pr.error_message + ")";
+      needs_redraw_ = true;
+    }
+  }
+
+  uint32_t interval_ms = static_cast<uint32_t>(enroll_interval_secs_) * 1000u;
+  if (!enroll_poll_future_.valid() && (now - enroll_last_poll_ms_) >= interval_ms) {
+    enroll_last_poll_ms_ = now;
+    std::string url = enroll_server_url_;
+    std::string dcode = enroll_device_code_;
+    enroll_poll_future_ = std::async(std::launch::async, [url, dcode]() {
+      return SyncClient::PollEnrollment(url, dcode);
+    });
+  }
+}
+
+void App::StartLeaveServerAsync() {
+  if (leave_server_future_.valid()) return;
+  if (opts_.demo_mode) {
+    ui_.modal = ModalType::None;
+    ui_.server_status_banner = "Demo: Disconnected from server";
+    needs_redraw_ = true;
+    return;
+  }
+  ui_.modal = ModalType::None;
+  ui_.server_status_banner = "Revoking token and leaving server...";
+  needs_redraw_ = true;
+  leave_server_future_ = std::async(std::launch::async, [this]() {
+    std::string err;
+    bool ok = sync_->LeaveServer(&err);
+    return std::make_pair(ok, err);
+  });
+}
+
+void App::TickLeaveServerAsync() {
+  if (!leave_server_future_.valid()) return;
+  if (leave_server_future_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
+  auto res = leave_server_future_.get();
+  // Always clear local credentials cleanly even if server was unreachable (user explicitly chose Leave)
+  ClearEnrolledCredentials(&cfg_, opts_.config_path);
+  sync_->UpdateConfig(cfg_);
+  if (store_) store_->UpdateConfig(cfg_, EffectiveHardwareTier(cfg_, device_));
+  if (downloads_) downloads_->UpdateConfig(cfg_);
+  if (ui_.store_open) {
+    ResetStorePreviewMedia();
+    ui_.store_open = false;
+    ui_.store_in_games = false;
+  }
+  ui_.settings_sub_focus = 0;
+  ui_.server_status_banner =
+      res.first ? "Left server and revoked access token."
+                : ("Cleared local server config (" + res.second + ")");
+  needs_redraw_ = true;
+}
+
+void App::StartAutoPairHostsAsync(const std::string& single_server_id,
+                                  const std::optional<GameEntry>& launch_after) {
+  if (autopair_future_.valid()) return;
+  autopair_active_ = true;
+  autopair_launch_game_ = launch_after;
+
+  if (launch_after.has_value()) {
+    ui_.modal = ModalType::LaunchWake;
+    ui_.modal_game = *launch_after;
+    ui_.modal_status_line = launch_after->server_label + "  •  Auto-pairing Moonlight...";
+    ui_.wake_elapsed_secs = 0;
+    ui_.wake_failed = false;
+    wake_started_ms_ = SDL_GetTicks();
+  } else {
+    ui_.server_status_banner = "Auto-pairing with streaming host(s)...";
+  }
+  needs_redraw_ = true;
+
+  if (opts_.demo_mode) {
+    autopair_active_ = false;
+    if (launch_after.has_value()) {
+      LaunchStreamNow(*launch_after);
+    } else {
+      ui_.server_status_banner = "Demo: All streaming hosts paired.";
+    }
+    return;
+  }
+
+  std::vector<std::string> targets;
+  if (!single_server_id.empty()) {
+    targets.push_back(single_server_id);
+  } else {
+    for (const auto& s : cfg_.servers) {
+      sync_->InvalidateServerPairing(s.id);
+      targets.push_back(s.id);
+    }
+  }
+
+  autopair_future_ = std::async(std::launch::async, [this, targets]() {
+    int ok_cnt = 0;
+    std::string last_err;
+    for (const auto& sid : targets) {
+      std::string err;
+      if (sync_->EnsureServerPaired(sid, &err)) {
+        ++ok_cnt;
+      } else if (!err.empty()) {
+        last_err = err;
+      }
+    }
+    if (ok_cnt == static_cast<int>(targets.size()) && ok_cnt > 0) {
+      return std::make_pair(true, std::string("Paired ") + std::to_string(ok_cnt) +
+                                      (ok_cnt == 1 ? " streaming host." : " streaming hosts."));
+    }
+    if (ok_cnt > 0) {
+      return std::make_pair(true, std::string("Paired ") + std::to_string(ok_cnt) + "/" +
+                                      std::to_string(targets.size()) + " hosts (offline hosts will pair when awake).");
+    }
+    return std::make_pair(false, last_err.empty() ? "No reachable hosts to pair right now." : last_err);
+  });
+}
+
+void App::TickAutoPairAsync() {
+  if (!autopair_future_.valid()) return;
+  if (autopair_future_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
+  auto res = autopair_future_.get();
+  autopair_active_ = false;
+  auto launch_game = autopair_launch_game_;
+  autopair_launch_game_.reset();
+
+  if (launch_game.has_value()) {
+    if (res.first) {
+      LaunchStreamNow(*launch_game);
+    } else {
+      ui_.modal = ModalType::ErrorNotice;
+      ui_.error_title = "Auto-Pairing Failed";
+      ui_.error_body = res.second;
+    }
+  } else {
+    ui_.server_status_banner = res.second;
+    sync_->TriggerRefresh(/*include_apps=*/true);
+  }
   needs_redraw_ = true;
 }
 
@@ -1320,34 +1617,70 @@ void App::ResetStorePreviewMedia() {
 
 void App::SelectStoreSystemById(const std::string& sys_id) {
   if (sys_id.empty() || ui_.store_systems.empty()) return;
+  auto to_low = [](std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+  };
+  std::string want = to_low(sys_id);
   int n_sys = static_cast<int>(ui_.store_systems.size());
+  int match_idx = -1;
   for (int i = 0; i < n_sys; ++i) {
-    if (RetroLibrary::SystemIdsMatch(ui_.store_systems[i].system_id, sys_id)) {
-      ui_.store_sys_selected = i;
-      int cols = renderer_.RetroSystemCols();
-      int rows = renderer_.RetroSystemRows();
-      int total_rows = (n_sys + cols - 1) / cols;
-      int cur_row = i / cols;
-      ui_.store_sys_scroll_row = std::clamp(cur_row, 0, std::max(0, total_rows - rows));
-      return;
+    if (to_low(ui_.store_systems[i].system_id) == want) {
+      match_idx = i;
+      break;
     }
+  }
+  if (match_idx < 0) {
+    for (int i = 0; i < n_sys; ++i) {
+      if (RetroLibrary::SystemIdsMatch(ui_.store_systems[i].system_id, sys_id)) {
+        match_idx = i;
+        break;
+      }
+    }
+  }
+  if (match_idx >= 0) {
+    ui_.store_sys_selected = match_idx;
+    int cols = renderer_.RetroSystemCols();
+    int rows = renderer_.RetroSystemRows();
+    int total_rows = (n_sys + cols - 1) / cols;
+    int cur_row = match_idx / cols;
+    ui_.store_sys_scroll_row = std::clamp(cur_row, 0, std::max(0, total_rows - rows));
   }
 }
 
 void App::SelectRetroSystemById(const std::string& sys_id) {
   if (sys_id.empty()) return;
+  auto to_low = [](std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+  };
+  std::string want = to_low(sys_id);
   auto sys_list = DisplayRetroSystems();
   int n_sys = static_cast<int>(sys_list.size());
+  int match_idx = -1;
   for (int i = 0; i < n_sys; ++i) {
-    if (!sys_list[i].is_virtual && RetroLibrary::SystemIdsMatch(sys_list[i].id, sys_id)) {
-      ui_.retro_sys_selected = i;
-      int cols = renderer_.RetroSystemCols();
-      int rows = renderer_.RetroSystemRows();
-      int total_rows = (n_sys + cols - 1) / cols;
-      int cur_row = i / cols;
-      ui_.retro_sys_scroll_row = std::clamp(cur_row, 0, std::max(0, total_rows - rows));
-      return;
+    if (!sys_list[i].is_virtual && to_low(sys_list[i].id) == want) {
+      match_idx = i;
+      break;
     }
+  }
+  if (match_idx < 0) {
+    for (int i = 0; i < n_sys; ++i) {
+      if (!sys_list[i].is_virtual && RetroLibrary::SystemIdsMatch(sys_list[i].id, sys_id)) {
+        match_idx = i;
+        break;
+      }
+    }
+  }
+  if (match_idx >= 0) {
+    ui_.retro_sys_selected = match_idx;
+    int cols = renderer_.RetroSystemCols();
+    int rows = renderer_.RetroSystemRows();
+    int total_rows = (n_sys + cols - 1) / cols;
+    int cur_row = match_idx / cols;
+    ui_.retro_sys_scroll_row = std::clamp(cur_row, 0, std::max(0, total_rows - rows));
   }
 }
 
@@ -1360,13 +1693,31 @@ void App::OpenStoreForSystemGames(const std::string& store_sys_id, const std::st
   ui_.store_in_games = true;
   ui_.store_active_sys_id = store_sys_id;
   ui_.store_active_sys_name = disp_name.empty() ? store_sys_id : disp_name;
-  // Prefer official Store display name if systems list is already loaded
+  // Prefer exact case-insensitive systemId match first, then synonym fallback
+  auto to_low = [](std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+  };
+  std::string want = to_low(store_sys_id);
+  const StoreSystem* matched = nullptr;
   for (const auto& ss : ui_.store_systems) {
-    if (RetroLibrary::SystemIdsMatch(ss.system_id, store_sys_id)) {
-      ui_.store_active_sys_id = ss.system_id;
-      ui_.store_active_sys_name = ss.display_name;
+    if (to_low(ss.system_id) == want) {
+      matched = &ss;
       break;
     }
+  }
+  if (!matched) {
+    for (const auto& ss : ui_.store_systems) {
+      if (RetroLibrary::SystemIdsMatch(ss.system_id, store_sys_id)) {
+        matched = &ss;
+        break;
+      }
+    }
+  }
+  if (matched) {
+    ui_.store_active_sys_id = matched->system_id;
+    ui_.store_active_sys_name = matched->display_name;
   }
   ui_.store_search_query.clear();
   ui_.storage = QueryStorageInfoForConfig(cfg_);
@@ -1822,6 +2173,58 @@ void App::HandleStoreSearchAction(Action act) {
       if (!ui_.store_search_draft.empty()) ui_.store_search_draft.pop_back();
     } else if (ui_.osk_col == 3) {
       submit_search();
+    }
+  }
+}
+
+void App::HandleEnrollUrlAction(Action act) {
+  static const std::vector<std::vector<std::string>> kRows = {
+      {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
+      {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"},
+      {"a", "s", "d", "f", "g", "h", "j", "k", "l", ":"},
+      {"z", "x", "c", "v", "b", "n", "m", ".", "-", "/"},
+  };
+
+  if (act == Action::Back) {
+    ui_.modal = ModalType::None;
+    return;
+  }
+  if (act == Action::Start) {
+    StartEnrollmentFlow(ui_.enroll_url_draft);
+    return;
+  }
+  if (act == Action::ActionX) {
+    if (!ui_.enroll_url_draft.empty()) ui_.enroll_url_draft.pop_back();
+    return;
+  }
+
+  int max_r = 4;
+  int row_cols = (ui_.osk_row < 4) ? static_cast<int>(kRows[ui_.osk_row].size()) : 4;
+  if (act == Action::Left) ui_.osk_col = (ui_.osk_col + row_cols - 1) % row_cols;
+  else if (act == Action::Right) ui_.osk_col = (ui_.osk_col + 1) % row_cols;
+  else if (act == Action::Up) {
+    ui_.osk_row = (ui_.osk_row + max_r) % (max_r + 1);
+    int nc = (ui_.osk_row < 4) ? static_cast<int>(kRows[ui_.osk_row].size()) : 4;
+    ui_.osk_col = std::clamp(ui_.osk_col, 0, nc - 1);
+  } else if (act == Action::Down) {
+    ui_.osk_row = (ui_.osk_row + 1) % (max_r + 1);
+    int nc = (ui_.osk_row < 4) ? static_cast<int>(kRows[ui_.osk_row].size()) : 4;
+    ui_.osk_col = std::clamp(ui_.osk_col, 0, nc - 1);
+  } else if (act == Action::Confirm) {
+    if (ui_.osk_row < 4) {
+      if (ui_.enroll_url_draft.size() < 96) {
+        ui_.enroll_url_draft += kRows[ui_.osk_row][ui_.osk_col];
+      }
+    } else if (ui_.osk_col == 0) {
+      ui_.enroll_url_draft.clear();
+    } else if (ui_.osk_col == 1) {
+      if (ui_.enroll_url_draft.rfind("https://", 0) != 0) {
+        ui_.enroll_url_draft = "https://" + ui_.enroll_url_draft;
+      }
+    } else if (ui_.osk_col == 2) {
+      if (!ui_.enroll_url_draft.empty()) ui_.enroll_url_draft.pop_back();
+    } else if (ui_.osk_col == 3) {
+      StartEnrollmentFlow(ui_.enroll_url_draft);
     }
   }
 }
@@ -2373,7 +2776,7 @@ void App::HandleSettingsAction(Action act, const SystemSnapshot& snap) {
   }
 
   if (ui_.settings_view == SettingsView::Menu) {
-    constexpr int kCount = 6;
+    constexpr int kCount = 7;
     if (act == Action::Up) ui_.settings_selected = (ui_.settings_selected + kCount - 1) % kCount;
     else if (act == Action::Down) ui_.settings_selected = (ui_.settings_selected + 1) % kCount;
     else if (act == Action::Confirm) {
@@ -2383,19 +2786,22 @@ void App::HandleSettingsAction(Action act, const SystemSnapshot& snap) {
         ui_.wifi_kbd_open = false;
         ui_.wifi_focus_kbd = false;
       } else if (ui_.settings_selected == 1) {
-        ui_.settings_view = SettingsView::Streaming;
+        ui_.settings_view = SettingsView::Server;
         ui_.settings_sub_focus = 0;
       } else if (ui_.settings_selected == 2) {
+        ui_.settings_view = SettingsView::Streaming;
+        ui_.settings_sub_focus = 0;
+      } else if (ui_.settings_selected == 3) {
         ui_.brightness_pct = StreamRunner::ReadBrightnessPct();
         ui_.volume_pct = StreamRunner::ReadVolumePct();
         ui_.settings_view = SettingsView::DisplayAudio;
-      } else if (ui_.settings_selected == 3) {
+      } else if (ui_.settings_selected == 4) {
         ui_.storage = QueryStorageInfoForConfig(cfg_);
         ui_.settings_view = SettingsView::RetroLib;
-      } else if (ui_.settings_selected == 4) {
+      } else if (ui_.settings_selected == 5) {
         ui_.modal = ModalType::AdvancedModeConfirm;
         ui_.modal_focus = 0;
-      } else if (ui_.settings_selected == 5) {
+      } else if (ui_.settings_selected == 6) {
         ui_.settings_view = SettingsView::System;
       }
     }
@@ -2405,6 +2811,35 @@ void App::HandleSettingsAction(Action act, const SystemSnapshot& snap) {
   // Inside Settings subpages
   if (act == Action::Back) {
     ui_.settings_view = SettingsView::Menu;
+    return;
+  }
+
+  if (ui_.settings_view == SettingsView::Server) {
+    bool enrolled = IsDeviceEnrolled(cfg_);
+    bool has_pair_row = enrolled && cfg_.scope_streaming && !snap.host.streaming_forbidden &&
+                        !cfg_.servers.empty();
+    int rows = !enrolled ? 1 : (has_pair_row ? 3 : 2);
+    ui_.settings_sub_focus = std::clamp(ui_.settings_sub_focus, 0, rows - 1);
+    if (act == Action::Up) ui_.settings_sub_focus = (ui_.settings_sub_focus + rows - 1) % rows;
+    else if (act == Action::Down) ui_.settings_sub_focus = (ui_.settings_sub_focus + 1) % rows;
+    else if (act == Action::Confirm) {
+      if (ui_.settings_sub_focus == 0) {
+        if (!snap.wifi.connected && !opts_.demo_mode) {
+          ui_.server_status_banner = "Connect Wi-Fi first to enroll with a server.";
+          return;
+        }
+        std::string cur_url = EffectiveServerUrl(cfg_);
+        ui_.enroll_url_draft = cur_url.empty() ? "https://" : cur_url;
+        ui_.osk_row = 1;
+        ui_.osk_col = 2;
+        ui_.modal = ModalType::EnrollUrl;
+      } else if (has_pair_row && ui_.settings_sub_focus == 1) {
+        StartAutoPairHostsAsync("", std::nullopt);
+      } else {
+        ui_.modal = ModalType::LeaveServerConfirm;
+        ui_.modal_focus = 0;
+      }
+    }
     return;
   }
 
@@ -2509,6 +2944,31 @@ void App::HandleAction(Action act, const SystemSnapshot& snap) {
   }
   if (ui_.modal == ModalType::StoreSearch) {
     HandleStoreSearchAction(act);
+    return;
+  }
+  if (ui_.modal == ModalType::EnrollUrl) {
+    HandleEnrollUrlAction(act);
+    return;
+  }
+  if (ui_.modal == ModalType::EnrollCode) {
+    if (act == Action::Back) {
+      enroll_active_ = false;
+      ui_.modal = ModalType::None;
+    }
+    return;
+  }
+  if (ui_.modal == ModalType::LeaveServerConfirm) {
+    if (act == Action::Left || act == Action::Right) {
+      ui_.modal_focus = (ui_.modal_focus == 0) ? 1 : 0;
+    } else if (act == Action::Back) {
+      ui_.modal = ModalType::None;
+    } else if (act == Action::Confirm) {
+      if (ui_.modal_focus == 1) {
+        StartLeaveServerAsync();
+      } else {
+        ui_.modal = ModalType::None;
+      }
+    }
     return;
   }
   if (ui_.modal == ModalType::RetroDeleteConfirm) {
@@ -2647,7 +3107,7 @@ void App::HandleAction(Action act, const SystemSnapshot& snap) {
     return;
   }
   if (ui_.modal == ModalType::LaunchWake) {
-    if (act == Action::Back && !switching_game_) ui_.modal = ModalType::None;
+    if (act == Action::Back && !switching_game_ && !autopair_active_) ui_.modal = ModalType::None;
     return;
   }
   if (ui_.modal == ModalType::ErrorNotice) {
@@ -2724,6 +3184,14 @@ void App::HandleAction(Action act, const SystemSnapshot& snap) {
         if (issue == StreamingIssue::NoServers) {
           ui_.active_tab = Tab::Settings;
           ui_.settings_view = SettingsView::Streaming;
+          ui_.settings_selected = 2;
+          ui_.settings_sub_focus = 0;
+          return;
+        }
+        if (issue == StreamingIssue::Unauthorized ||
+            issue == StreamingIssue::StreamingDisabledByScope) {
+          ui_.active_tab = Tab::Settings;
+          ui_.settings_view = SettingsView::Server;
           ui_.settings_selected = 1;
           ui_.settings_sub_focus = 0;
           return;
@@ -2734,7 +3202,7 @@ void App::HandleAction(Action act, const SystemSnapshot& snap) {
           std::string def_id = cfg_.servers.empty() ? "pc1" : cfg_.servers[0].id;
           std::string def_lbl = cfg_.servers.empty() ? "PC 1" : cfg_.servers[0].label;
           std::string host_lbl = cfg_.host_label.empty() ? "Server" : cfg_.host_label;
-          ui_.modal_game = GameEntry{def_id, def_lbl, "", "Game Library", "", 0x22D3EE, false};
+          ui_.modal_game = GameEntry{def_id, def_lbl, "", "Game Library", "", "", 0x22D3EE, false, false};
           ui_.modal_status_line = "Waking " + host_lbl + "...";
           ui_.wake_elapsed_secs = 0;
           ui_.wake_failed = false;
@@ -2803,7 +3271,7 @@ int App::Run() {
   sync_->SetStreamingTabActive(ui_.active_tab == Tab::Streaming);
   sync_->Start();
 
-  store_ = std::make_unique<RetroStoreClient>(cfg_, device_.hardware_tier, opts_.demo_mode);
+  store_ = std::make_unique<RetroStoreClient>(cfg_, EffectiveHardwareTier(cfg_, device_), opts_.demo_mode);
   downloads_ = std::make_unique<DownloadManager>(cfg_, store_.get(), opts_.demo_mode);
   downloads_->Start();
 
@@ -2970,7 +3438,7 @@ int App::Run() {
       ui_.active_tab = Tab::Retro;
       ui_.store_open = true;
       ui_.store_in_games = false;
-      StoreError se{StoreErrorKind::NetworkError, 0, ""};
+      StoreError se{StoreErrorKind::NetworkError, 0, "", ""};
       ui_.store_error_badge = RetroStoreClient::FriendlyErrorBadge(se);
       ui_.store_error_title = RetroStoreClient::FriendlyErrorTitle(se);
       ui_.store_error_body = RetroStoreClient::FriendlyErrorBody(se);
@@ -3004,16 +3472,16 @@ int App::Run() {
     } else if (opts_.demo_view == "settings") {
       ui_.active_tab = Tab::Settings;
       ui_.settings_view = SettingsView::Menu;
-      ui_.settings_selected = 1;
+      ui_.settings_selected = 2;
     } else if (opts_.demo_view == "settings-streaming") {
       ui_.active_tab = Tab::Settings;
       ui_.settings_view = SettingsView::Streaming;
-      ui_.settings_selected = 1;
+      ui_.settings_selected = 2;
       ui_.settings_sub_focus = 0;
     } else if (opts_.demo_view == "settings-retro") {
       ui_.active_tab = Tab::Settings;
       ui_.settings_view = SettingsView::RetroLib;
-      ui_.settings_selected = 3;
+      ui_.settings_selected = 4;
       ui_.settings_sub_focus = 2;
       ui_.storage.total_bytes = 64ULL * 1024ULL * 1024ULL * 1024ULL;
       ui_.storage.free_bytes = 15247133900ULL;
@@ -3024,7 +3492,7 @@ int App::Run() {
     } else if (opts_.demo_view == "settings-advanced") {
       ui_.active_tab = Tab::Settings;
       ui_.settings_view = SettingsView::Menu;
-      ui_.settings_selected = 4;
+      ui_.settings_selected = 5;
       ui_.modal = ModalType::AdvancedModeConfirm;
       ui_.modal_focus = 0;
     } else if (opts_.demo_view == "help") {
@@ -3061,6 +3529,45 @@ int App::Run() {
       ui_.modal_focus = 0;
       ui_.resume_remaining_secs = 220;
       if (!snap.games.empty()) ui_.modal_game = snap.games[0];
+    } else if (opts_.demo_view == "settings-server") {
+      cfg_.server_url = "https://play.example.com";
+      cfg_.enrolled_device_name = "rg503-livingroom";
+      cfg_.wake_token = "demo-token";
+      cfg_.scope_retro = true;
+      cfg_.scope_streaming = true;
+      ui_.active_tab = Tab::Settings;
+      ui_.settings_view = SettingsView::Server;
+      ui_.settings_selected = 1;
+      ui_.settings_sub_focus = 0;
+    } else if (opts_.demo_view == "enroll-url") {
+      ui_.active_tab = Tab::Settings;
+      ui_.settings_view = SettingsView::Server;
+      ui_.enroll_url_draft = "https://play.example.com";
+      ui_.osk_row = 4;
+      ui_.osk_col = 3;
+      ui_.modal = ModalType::EnrollUrl;
+    } else if (opts_.demo_view == "enroll-code") {
+      ui_.active_tab = Tab::Settings;
+      ui_.settings_view = SettingsView::Server;
+      ui_.modal = ModalType::EnrollCode;
+      ui_.enroll_starting = false;
+      ui_.enroll_failed = false;
+      ui_.enroll_user_code = "ABCD-EFGH";
+      ui_.enroll_verification_uri = "https://play.example.com/enroll";
+      ui_.enroll_verification_uri_complete = "https://play.example.com/enroll?code=ABCD-EFGH";
+      ui_.enroll_expires_remaining = 542;
+      ui_.enroll_status_line = "Waiting for approval in Web Admin...";
+    } else if (opts_.demo_view == "leave-server") {
+      ui_.active_tab = Tab::Settings;
+      ui_.settings_view = SettingsView::Server;
+      ui_.modal = ModalType::LeaveServerConfirm;
+      ui_.modal_focus = 1;
+    } else if (opts_.demo_view == "streaming-scope") {
+      ui_.active_tab = Tab::Streaming;
+      cfg_.streaming_tab_mode = StreamingTabMode::AlwaysShow;
+      cfg_.scope_streaming = false;
+      snap.games.clear();
+      snap.host.streaming_forbidden = true;
     }
 
     DownloadSnapshot dl_snap = downloads_ ? downloads_->GetSnapshot() : DownloadSnapshot{};
@@ -3119,11 +3626,14 @@ int App::Run() {
     }
     if (quit_) break;
 
-    if (!switching_game_) TickWakeModal();
+    if (!switching_game_ && !autopair_active_) TickWakeModal();
     TickSwitchGameAsync();
     TickQuitGameAsync();
     TickPostWakeAsync();
     TickWifiAsync();
+    TickEnrollmentAsync();
+    TickLeaveServerAsync();
+    TickAutoPairAsync();
     TickRetroScanAsync();
     TickStoreAsync();
     TickDownloadsAsync();

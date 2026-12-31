@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -12,6 +13,8 @@
 #include <fstream>
 #include <map>
 #include <nlohmann/json.hpp>
+#include <poll.h>
+#include <random>
 #include <sstream>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -79,6 +82,135 @@ std::string QtIniByteArray(const std::string& data) {
   }
   out += ")\"";
   return out;
+}
+
+std::string DecodeQtIniByteArray(std::string raw) {
+  raw = TrimWhitespace(raw);
+  if (raw.size() >= 2 && raw.front() == '"' && raw.back() == '"') {
+    raw = raw.substr(1, raw.size() - 2);
+  }
+  const std::string kPrefix = "@ByteArray(";
+  if (raw.rfind(kPrefix, 0) == 0 && !raw.empty() && raw.back() == ')') {
+    raw = raw.substr(kPrefix.size(), raw.size() - kPrefix.size() - 1);
+  }
+  std::string out;
+  out.reserve(raw.size());
+  for (size_t i = 0; i < raw.size(); ++i) {
+    if (raw[i] == '\\' && i + 1 < raw.size()) {
+      char n = raw[i + 1];
+      if (n == 'n') { out.push_back('\n'); ++i; continue; }
+      if (n == 'r') { out.push_back('\r'); ++i; continue; }
+      if (n == 't') { out.push_back('\t'); ++i; continue; }
+      if (n == '\\') { out.push_back('\\'); ++i; continue; }
+      if (n == '"') { out.push_back('"'); ++i; continue; }
+      if (n == 'x' && i + 3 < raw.size()) {
+        auto hex_val = [](char c) -> int {
+          if (c >= '0' && c <= '9') return c - '0';
+          if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+          if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+          return -1;
+        };
+        int h1 = hex_val(raw[i + 2]);
+        int h2 = hex_val(raw[i + 3]);
+        if (h1 >= 0 && h2 >= 0) {
+          out.push_back(static_cast<char>((h1 << 4) | h2));
+          i += 3;
+          continue;
+        }
+      }
+    }
+    out.push_back(raw[i]);
+  }
+  return out;
+}
+
+bool ExtractCertsFromQtConf(const std::string& conf_path, const std::string& key_dir) {
+  std::string txt = ReadWholeFile(conf_path);
+  if (txt.empty()) return false;
+  std::string cert_raw, key_raw, uid_raw;
+  std::istringstream iss(txt);
+  std::string line;
+  bool in_general = false;
+  while (std::getline(iss, line)) {
+    std::string t = TrimWhitespace(line);
+    if (t.empty()) continue;
+    if (t.front() == '[' && t.back() == ']') {
+      in_general = (t == "[General]");
+      continue;
+    }
+    if (!in_general) continue;
+    if (t.rfind("certificate=", 0) == 0) cert_raw = t.substr(12);
+    else if (t.rfind("key=", 0) == 0) key_raw = t.substr(4);
+    else if (t.rfind("uniqueid=", 0) == 0) uid_raw = t.substr(9);
+  }
+  std::string cert = DecodeQtIniByteArray(cert_raw);
+  std::string key = DecodeQtIniByteArray(key_raw);
+  std::string uid = TrimWhitespace(uid_raw);
+  if (uid.size() >= 2 && uid.front() == '"' && uid.back() == '"') {
+    uid = uid.substr(1, uid.size() - 2);
+  }
+  if (cert.find("BEGIN CERTIFICATE") == std::string::npos ||
+      key.find("PRIVATE KEY") == std::string::npos ||
+      uid.empty()) {
+    return false;
+  }
+
+  std::error_code ec;
+  fs::create_directories(key_dir, ec);
+  chmod(key_dir.c_str(), 0700);
+
+  auto write_atomic = [](const std::string& path, const std::string& data, mode_t mode) -> bool {
+    std::string tmp = path + ".tmp";
+    {
+      std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+      if (!f) return false;
+      f.write(data.data(), static_cast<std::streamsize>(data.size()));
+      if (!f) return false;
+    }
+    chmod(tmp.c_str(), mode);
+    std::error_code rec;
+    fs::rename(tmp, path, rec);
+    if (rec) return false;
+    chmod(path.c_str(), mode);
+    return true;
+  };
+
+  return write_atomic(key_dir + "/client.pem", cert, 0644) &&
+         write_atomic(key_dir + "/key.pem", key, 0600) &&
+         write_atomic(key_dir + "/uniqueid.dat", uid + "\n", 0644);
+}
+
+std::string GenerateFourDigitPin() {
+  static thread_local std::mt19937 rng{std::random_device{}()};
+  std::uniform_int_distribution<int> dist(0, 9999);
+  char buf[8];
+  std::snprintf(buf, sizeof(buf), "%04d", dist(rng));
+  return std::string(buf);
+}
+
+std::string ExtractFourDigitPinFromOutput(const std::string& out) {
+  // Look for "PIN" followed shortly by 4 consecutive digits (e.g. "PIN on the target PC: 4829")
+  std::string low = out;
+  std::transform(low.begin(), low.end(), low.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  size_t pos = low.find("pin");
+  while (pos != std::string::npos) {
+    size_t scan_end = std::min(out.size(), pos + 80);
+    for (size_t i = pos; i + 4 <= scan_end; ++i) {
+      if (std::isdigit(static_cast<unsigned char>(out[i])) &&
+          std::isdigit(static_cast<unsigned char>(out[i + 1])) &&
+          std::isdigit(static_cast<unsigned char>(out[i + 2])) &&
+          std::isdigit(static_cast<unsigned char>(out[i + 3]))) {
+        bool left_ok = (i == 0 || !std::isdigit(static_cast<unsigned char>(out[i - 1])));
+        bool right_ok = (i + 4 == out.size() || !std::isdigit(static_cast<unsigned char>(out[i + 4])));
+        if (left_ok && right_ok) {
+          return out.substr(i, 4);
+        }
+      }
+    }
+    pos = low.find("pin", pos + 3);
+  }
+  return "";
 }
 
 std::string MapCodecToQtFlag(const std::string& codec) {
@@ -575,6 +707,240 @@ void StreamRunner::StopActive() {
   int st = 0;
   waitpid(active_pid_, &st, 0);
   active_pid_ = -1;
+}
+
+bool StreamRunner::HasLocalClientCerts(const std::string& key_dir) {
+  std::string kd = key_dir.empty() ? "/storage/.cache/moonlight" : key_dir;
+  std::error_code ec;
+  return fs::exists(kd + "/client.pem", ec) && fs::exists(kd + "/key.pem", ec) &&
+         fs::exists(kd + "/uniqueid.dat", ec);
+}
+
+bool StreamRunner::PairWithServer(
+    const ServerConfig& server,
+    const std::string& key_dir,
+    const std::string& moonlight_bin,
+    const std::function<bool(const std::string& pin, std::string* out_err)>& on_pin_ready,
+    std::string* out_error) {
+  if (moonlight_bin.empty() || !fs::exists(moonlight_bin)) {
+    if (out_error) *out_error = "moonlight binary not found: " + moonlight_bin;
+    return false;
+  }
+  if (server.host.empty()) {
+    if (out_error) *out_error = "Missing server host for pairing";
+    return false;
+  }
+
+  const std::string kd = key_dir.empty() ? "/storage/.cache/moonlight" : key_dir;
+  std::error_code ec;
+  fs::create_directories(kd, ec);
+  chmod(kd.c_str(), 0700);
+
+  const bool use_qt = IsMoonlightQtBinary(moonlight_bin);
+  const std::string desired_pin = GenerateFourDigitPin();
+  const std::string pair_xdg = "/run/kk-game-box/mlqt-pair-xdg";
+  const std::string pair_cache = "/run/kk-game-box/mlqt-pair-cache";
+  const std::string pair_home = "/run/kk-game-box/mlqt-pair-home";
+  const std::string qt_conf_dir = pair_xdg + "/Moonlight Game Streaming Project";
+  const std::string qt_conf_path = qt_conf_dir + "/Moonlight.conf";
+
+  std::vector<std::string> args;
+  if (use_qt) {
+    fs::remove_all(pair_xdg, ec);
+    fs::create_directories(qt_conf_dir, ec);
+    fs::create_directories(pair_cache, ec);
+    fs::create_directories(pair_home, ec);
+
+    // If handheld already has a TLS identity in key_dir, pre-seed it so all hosts share one cert!
+    if (HasLocalClientCerts(kd)) {
+      std::string cert_pem = ReadWholeFile(kd + "/client.pem");
+      std::string key_pem = ReadWholeFile(kd + "/key.pem");
+      std::string uid = TrimWhitespace(ReadWholeFile(kd + "/uniqueid.dat"));
+      if (!cert_pem.empty() && !key_pem.empty() && !uid.empty()) {
+        std::ofstream cf(qt_conf_path, std::ios::trunc);
+        if (cf) {
+          cf << "[General]\n"
+             << "certificate=" << QtIniByteArray(cert_pem) << "\n"
+             << "key=" << QtIniByteArray(key_pem) << "\n"
+             << "uniqueid=" << uid << "\n"
+             << "defaultver=2\n";
+        }
+        chmod(qt_conf_path.c_str(), 0600);
+      }
+    }
+
+    args.push_back(moonlight_bin);
+    args.push_back("pair");
+    args.push_back("--pin");
+    args.push_back(desired_pin);
+    args.push_back(server.host + ":" + std::to_string(server.http_port));
+  } else {
+    args.push_back(moonlight_bin);
+    args.push_back("pair");
+    args.push_back("-keydir");
+    args.push_back(kd);
+    args.push_back("-port");
+    args.push_back(std::to_string(server.http_port));
+    args.push_back(server.host);
+  }
+
+  int pfd[2];
+  if (pipe(pfd) != 0) {
+    if (out_error) *out_error = "Failed to create pairing pipe";
+    return false;
+  }
+
+  std::vector<char*> argv;
+  argv.reserve(args.size() + 1);
+  for (auto& a : args) argv.push_back(a.data());
+  argv.push_back(nullptr);
+
+  pid_t pid = fork();
+  if (pid < 0) {
+    close(pfd[0]);
+    close(pfd[1]);
+    if (out_error) *out_error = "Failed to fork moonlight pair";
+    return false;
+  }
+  if (pid == 0) {
+    close(pfd[0]);
+    dup2(pfd[1], STDOUT_FILENO);
+    dup2(pfd[1], STDERR_FILENO);
+    close(pfd[1]);
+    if (use_qt) {
+      setenv("XDG_CONFIG_HOME", pair_xdg.c_str(), 1);
+      setenv("XDG_CACHE_HOME", pair_cache.c_str(), 1);
+      setenv("HOME", pair_home.c_str(), 1);
+      setenv("QT_QPA_PLATFORM", "offscreen", 1);
+    } else {
+      fs::create_directories("/run/kk-game-box/empty-xdg", ec);
+      setenv("XDG_CONFIG_HOME", "/run/kk-game-box/empty-xdg", 1);
+      setenv("HOME", "/run/kk-game-box/empty-xdg", 1);
+    }
+    execvp(argv[0], argv.data());
+    _exit(127);
+  }
+
+  close(pfd[1]);
+  int flags = fcntl(pfd[0], F_GETFL, 0);
+  if (flags >= 0) fcntl(pfd[0], F_SETFL, flags | O_NONBLOCK);
+
+  std::string output;
+  bool pin_submitted = false;
+  bool pin_ok = false;
+  std::string pin_err;
+  bool child_exited = false;
+  int child_status = 0;
+
+  auto start_tp = std::chrono::steady_clock::now();
+  auto deadline = start_tp + std::chrono::seconds(28);
+  bool had_existing_certs = HasLocalClientCerts(kd);
+
+  while (!child_exited) {
+    struct pollfd p {
+      pfd[0], POLLIN, 0
+    };
+    int pr = poll(&p, 1, 200);
+    if (pr > 0 && (p.revents & (POLLIN | POLLHUP))) {
+      char buf[512];
+      ssize_t n;
+      while ((n = read(pfd[0], buf, sizeof(buf))) > 0) {
+        output.append(buf, static_cast<size_t>(n));
+        if (output.size() > 32768) output.erase(0, output.size() - 16384);
+      }
+    }
+
+    pid_t wr = waitpid(pid, &child_status, WNOHANG);
+    if (wr == pid) {
+      child_exited = true;
+    }
+
+    auto now_tp = std::chrono::steady_clock::now();
+    if (!pin_submitted && !child_exited) {
+      std::string pin_to_send;
+      std::string low = output;
+      std::transform(low.begin(), low.end(), low.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      bool prompt_seen = (low.find("enter") != std::string::npos && low.find("pin") != std::string::npos) ||
+                         (low.find("please enter") != std::string::npos);
+
+      if (use_qt) {
+        // Wait until moonlight-qt announces the PIN prompt (or fallback after cert generation settles)
+        auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now_tp - start_tp).count();
+        int fallback_ms = had_existing_certs ? 1800 : 4800;
+        if (prompt_seen || elapsed_ms >= fallback_ms) {
+          pin_to_send = desired_pin;
+        }
+      } else {
+        pin_to_send = ExtractFourDigitPinFromOutput(output);
+      }
+
+      if (!pin_to_send.empty()) {
+        pin_submitted = true;
+        // Brief settle so host registers stage-1 pairing before receiving POST /api/pin
+        usleep(250000);
+        if (on_pin_ready) {
+          pin_ok = on_pin_ready(pin_to_send, &pin_err);
+        }
+        if (!pin_ok) {
+          // Stop waiting early if server rejected the PIN submission
+          kill(pid, SIGTERM);
+        }
+      }
+    }
+
+    if (!child_exited && now_tp >= deadline) {
+      kill(pid, SIGTERM);
+      usleep(200000);
+      if (waitpid(pid, &child_status, WNOHANG) != pid) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &child_status, 0);
+      }
+      child_exited = true;
+      if (out_error) *out_error = "Moonlight pairing timed out";
+      close(pfd[0]);
+      return false;
+    }
+  }
+
+  // Drain any trailing output
+  {
+    char buf[512];
+    ssize_t n;
+    while ((n = read(pfd[0], buf, sizeof(buf))) > 0) {
+      output.append(buf, static_cast<size_t>(n));
+    }
+  }
+  close(pfd[0]);
+
+  int exit_code = (WIFEXITED(child_status)) ? WEXITSTATUS(child_status) : -1;
+  bool already_paired = (output.find("already paired") != std::string::npos ||
+                         output.find("Already paired") != std::string::npos);
+
+  if (exit_code == 0 || already_paired) {
+    if (use_qt && !HasLocalClientCerts(kd)) {
+      if (!ExtractCertsFromQtConf(qt_conf_path, kd)) {
+        if (out_error) *out_error = "Paired, but failed to persist client certificates";
+        return false;
+      }
+    }
+    // Clear cached host certs so next launch fetches fresh TLS cert for this host
+    fs::remove(kQtHostsCachePath, ec);
+    return true;
+  }
+
+  if (out_error) {
+    if (!pin_err.empty()) {
+      *out_error = pin_err;
+    } else if (!output.empty()) {
+      std::string tail = TrimWhitespace(output);
+      if (tail.size() > 180) tail = tail.substr(tail.size() - 180);
+      *out_error = "Pairing failed: " + tail;
+    } else {
+      *out_error = "Moonlight pair exited with code " + std::to_string(exit_code);
+    }
+  }
+  return false;
 }
 
 void StreamRunner::ShowLaunchOsdToast(bool has_f_button, const std::string& app_title) {

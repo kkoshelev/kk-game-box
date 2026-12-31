@@ -51,6 +51,7 @@ class App {
   void HandleRetroAction(Action act, const SystemSnapshot& snap);
   void HandleStoreAction(Action act, const SystemSnapshot& snap);
   void HandleStoreSearchAction(Action act);
+  void HandleEnrollUrlAction(Action act);
   void HandleDownloadsAction(Action act);
   void HandleSettingsAction(Action act, const SystemSnapshot& snap);
   void HandleManageStorageAction(Action act);
@@ -72,6 +73,13 @@ class App {
   void TickRetroVideoPreview();
   void TickStoreAsync();
   void TickDownloadsAsync();
+  void StartEnrollmentFlow(const std::string& server_url);
+  void TickEnrollmentAsync();
+  void StartLeaveServerAsync();
+  void TickLeaveServerAsync();
+  void StartAutoPairHostsAsync(const std::string& single_server_id,
+                               const std::optional<GameEntry>& launch_after);
+  void TickAutoPairAsync();
   void StopRetroVideoPreview();
   void StartRetroRescanAsync();
   void StartStoreSystemsFetch(bool force_refresh = false);
@@ -157,6 +165,23 @@ class App {
 
   std::future<std::pair<bool, std::string>> wifi_op_future_;
   std::string wifi_op_ssid_;
+
+  // Non-blocking RFC 8628 Enrollment, Leave Server, and Zero-Touch Auto-Pair async state
+  bool enroll_active_ = false;
+  std::string enroll_server_url_;
+  std::string enroll_device_code_;
+  int enroll_interval_secs_ = 5;
+  int enroll_expires_secs_ = 600;
+  uint32_t enroll_started_ms_ = 0;
+  uint32_t enroll_last_poll_ms_ = 0;
+  std::future<EnrollmentStartResult> enroll_start_future_;
+  std::future<EnrollmentPollResult> enroll_poll_future_;
+
+  std::future<std::pair<bool, std::string>> leave_server_future_;
+
+  bool autopair_active_ = false;
+  std::optional<GameEntry> autopair_launch_game_;
+  std::future<std::pair<bool, std::string>> autopair_future_;
 
   std::future<RetroLibrary> retro_scan_future_;
 

@@ -224,6 +224,16 @@ AppConfig LoadAppConfig(const std::string& config_path) {
         if (d.is_string() && !d.get<std::string>().empty()) cfg.retro_roms_dirs.push_back(d.get<std::string>());
       }
     }
+    if (j.contains("server_url") && j["server_url"].is_string())
+      cfg.server_url = j["server_url"];
+    if (j.contains("enrolled_device_name") && j["enrolled_device_name"].is_string())
+      cfg.enrolled_device_name = j["enrolled_device_name"];
+    if (j.contains("tier_override") && j["tier_override"].is_number_integer())
+      cfg.tier_override = std::clamp(j["tier_override"].get<int>(), 0, 3);
+    if (j.contains("scope_retro") && j["scope_retro"].is_boolean())
+      cfg.scope_retro = j["scope_retro"];
+    if (j.contains("scope_streaming") && j["scope_streaming"].is_boolean())
+      cfg.scope_streaming = j["scope_streaming"];
     if (j.contains("wake_api_base") && j["wake_api_base"].is_string())
       cfg.wake_api_base = j["wake_api_base"];
     if (j.contains("wake_token") && j["wake_token"].is_string())
@@ -311,6 +321,11 @@ bool SaveAppConfig(const AppConfig& cfg, const std::string& config_path) {
     j["retro_command"] = cfg.retro_command;
     j["retro_es_systems_cfg"] = cfg.retro_es_systems_cfg;
     j["retro_roms_dirs"] = cfg.retro_roms_dirs;
+    if (!cfg.server_url.empty()) j["server_url"] = cfg.server_url;
+    if (!cfg.enrolled_device_name.empty()) j["enrolled_device_name"] = cfg.enrolled_device_name;
+    if (cfg.tier_override >= 1 && cfg.tier_override <= 3) j["tier_override"] = cfg.tier_override;
+    j["scope_retro"] = cfg.scope_retro;
+    j["scope_streaming"] = cfg.scope_streaming;
     j["wake_api_base"] = cfg.wake_api_base;
     if (!cfg.wake_token.empty() && !fs::exists(cfg.config_dir + "/wake_token")) {
       j["wake_token"] = cfg.wake_token;
@@ -358,6 +373,82 @@ bool SaveAppConfig(const AppConfig& cfg, const std::string& config_path) {
   } catch (...) {
     return false;
   }
+}
+
+bool WriteSecureTokenFile(const std::string& path, const std::string& token) {
+  try {
+    fs::path p(path);
+    if (p.has_parent_path()) fs::create_directories(p.parent_path());
+    std::string tmp = path + ".tmp";
+    {
+      std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+      if (!out) return false;
+      out << token << "\n";
+      if (!out) return false;
+    }
+    chmod(tmp.c_str(), 0600);
+    fs::rename(tmp, path);
+    chmod(path.c_str(), 0600);
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+bool ApplyEnrollmentProvisioning(AppConfig* cfg, const EnrollmentProvisioning& prov,
+                                 const std::string& config_path) {
+  if (!cfg) return false;
+  std::string tok_path = cfg->config_dir + "/wake_token";
+  if (!prov.device_token.empty()) {
+    if (!WriteSecureTokenFile(tok_path, prov.device_token)) return false;
+  }
+  // Remove any stale separate retro_token so wake_token is the single enrolled token
+  std::error_code ec;
+  fs::remove(cfg->config_dir + "/retro_token", ec);
+
+  cfg->enrolled_device_name = prov.device_name;
+  cfg->server_url = prov.server_url;
+  cfg->wake_token = prov.device_token;
+  cfg->retro_token.clear();
+
+  if (!prov.app_title.empty()) cfg->app_title = prov.app_title;
+  if (!prov.host_label.empty()) cfg->host_label = prov.host_label;
+  cfg->scope_retro = prov.scope_retro;
+  cfg->scope_streaming = prov.scope_streaming;
+  cfg->tier_override = std::clamp(prov.tier_override, 0, 3);
+  cfg->retro_store_enabled = prov.retro_store_enabled;
+  cfg->retro_api_base = prov.retro_api_base;
+  cfg->wake_api_base = prov.wake_api_base;
+  if (!prov.streaming_tab_mode.empty()) {
+    cfg->streaming_tab_mode = StreamingTabModeFromString(prov.streaming_tab_mode);
+  }
+  cfg->servers = prov.servers;
+
+  return SaveAppConfig(*cfg, config_path);
+}
+
+bool ClearEnrolledCredentials(AppConfig* cfg, const std::string& config_path) {
+  if (!cfg) return false;
+  std::error_code ec;
+  fs::remove(cfg->config_dir + "/wake_token", ec);
+  fs::remove(cfg->config_dir + "/retro_token", ec);
+  fs::remove(cfg->cache_dir + "/catalog.json", ec);
+  fs::remove(cfg->cache_dir + "/paired_servers.json", ec);
+
+  cfg->server_url.clear();
+  cfg->enrolled_device_name.clear();
+  cfg->wake_api_base.clear();
+  cfg->wake_token.clear();
+  cfg->retro_api_base.clear();
+  cfg->retro_token.clear();
+  cfg->tier_override = 0;
+  cfg->scope_retro = true;
+  cfg->scope_streaming = false;
+  cfg->retro_store_enabled = true;
+  cfg->streaming_tab_mode = StreamingTabMode::Auto;
+  cfg->servers.clear();
+
+  return SaveAppConfig(*cfg, config_path);
 }
 
 WifiStatus QueryWifiStatus() {

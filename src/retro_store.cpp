@@ -147,20 +147,37 @@ std::string ExtractExtFromUri(const std::string& uri, const std::string& fallbac
 void ParseApiError(long http_code, const std::string& body, StoreError* out_err) {
   if (!out_err) return;
   out_err->http_code = http_code;
-  if (http_code == 401 || http_code == 403) out_err->kind = StoreErrorKind::Unauthorized;
-  else if (http_code == 404) out_err->kind = StoreErrorKind::NotFound;
-  else if (http_code == 429) out_err->kind = StoreErrorKind::RateLimited;
-  else if (http_code >= 500) out_err->kind = StoreErrorKind::ServerError;
-  else out_err->kind = StoreErrorKind::NetworkError;
+  out_err->aip_status.clear();
+  out_err->message.clear();
 
   try {
     auto j = json::parse(body);
     if (j.contains("error") && j["error"].is_object()) {
+      out_err->aip_status = j["error"].value("status", "");
       out_err->message = j["error"].value("message", "");
     } else if (j.contains("error") && j["error"].is_string()) {
       out_err->message = j["error"].get<std::string>();
     }
   } catch (...) {
+  }
+
+  if (http_code == 401 || out_err->aip_status == "UNAUTHENTICATED") {
+    out_err->kind = StoreErrorKind::Unauthorized;
+    if (out_err->aip_status.empty()) out_err->aip_status = "UNAUTHENTICATED";
+  } else if (http_code == 403 || out_err->aip_status == "PERMISSION_DENIED") {
+    out_err->kind = StoreErrorKind::Forbidden;
+    if (out_err->aip_status.empty()) out_err->aip_status = "PERMISSION_DENIED";
+  } else if (http_code == 404 || out_err->aip_status == "NOT_FOUND") {
+    out_err->kind = StoreErrorKind::NotFound;
+    if (out_err->aip_status.empty()) out_err->aip_status = "NOT_FOUND";
+  } else if (http_code == 429 || out_err->aip_status == "RESOURCE_EXHAUSTED") {
+    out_err->kind = StoreErrorKind::RateLimited;
+    if (out_err->aip_status.empty()) out_err->aip_status = "RESOURCE_EXHAUSTED";
+  } else if (http_code >= 500) {
+    out_err->kind = StoreErrorKind::ServerError;
+    if (out_err->aip_status.empty()) out_err->aip_status = "INTERNAL";
+  } else {
+    out_err->kind = StoreErrorKind::NetworkError;
   }
 }
 
@@ -170,9 +187,21 @@ RetroStoreClient::RetroStoreClient(const AppConfig& cfg, int hardware_tier, bool
     : cfg_(cfg), hardware_tier_(std::clamp(hardware_tier, 1, 3)), demo_mode_(demo_mode) {}
 
 void RetroStoreClient::UpdateConfig(const AppConfig& cfg, int hardware_tier) {
-  std::lock_guard<std::mutex> lk(mu_);
-  cfg_ = cfg;
-  hardware_tier_ = std::clamp(hardware_tier, 1, 3);
+  bool clear_needed = false;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    int new_tier = std::clamp(hardware_tier, 1, 3);
+    if (EffectiveRetroApiBase(cfg_) != EffectiveRetroApiBase(cfg) ||
+        EffectiveRetroToken(cfg_) != EffectiveRetroToken(cfg) ||
+        hardware_tier_ != new_tier) {
+      clear_needed = true;
+    }
+    cfg_ = cfg;
+    hardware_tier_ = new_tier;
+  }
+  if (clear_needed) {
+    ClearApiCaches();
+  }
 }
 
 std::string RetroStoreClient::BaseUrl() const {
@@ -531,8 +560,10 @@ bool RetroStoreClient::FetchSystems(std::vector<StoreSystem>* out_systems, Store
   std::string new_etag;
 
   if (!HttpGetJson(path, &body, &code, etag, &new_etag, out_err, 10)) {
-    // Graceful fallback to disk cache if server is briefly rate-limited/unreachable (not auth error)
-    if (have_disk_systems && out_err && out_err->kind != StoreErrorKind::Unauthorized) {
+    // Graceful fallback to disk cache if server is briefly rate-limited/unreachable (not auth/scope error)
+    if (have_disk_systems && out_err &&
+        out_err->kind != StoreErrorKind::Unauthorized &&
+        out_err->kind != StoreErrorKind::Forbidden) {
       std::lock_guard<std::mutex> lk(mu_);
       if (!cached_systems_.empty()) {
         if (out_systems) *out_systems = cached_systems_;
@@ -941,7 +972,8 @@ bool RetroStoreClient::FetchMediaToCache(const std::string& rel_uri,
 
 std::string RetroStoreClient::FriendlyErrorBadge(const StoreError& err) {
   switch (err.kind) {
-    case StoreErrorKind::Unauthorized: return "ACCESS TOKEN INVALID";
+    case StoreErrorKind::Unauthorized: return "ACCESS REVOKED";
+    case StoreErrorKind::Forbidden: return "NOT ENABLED";
     case StoreErrorKind::RateLimited: return "PLEASE WAIT";
     case StoreErrorKind::Offline: return "NOT CONFIGURED";
     case StoreErrorKind::NotFound: return "NOT FOUND";
@@ -951,7 +983,8 @@ std::string RetroStoreClient::FriendlyErrorBadge(const StoreError& err) {
 
 std::string RetroStoreClient::FriendlyErrorTitle(const StoreError& err) {
   switch (err.kind) {
-    case StoreErrorKind::Unauthorized: return "Store Access Not Authorized";
+    case StoreErrorKind::Unauthorized: return "Re-Enroll This Console";
+    case StoreErrorKind::Forbidden: return "Retro Store Not Enabled";
     case StoreErrorKind::RateLimited: return "Store Temporarily Busy";
     case StoreErrorKind::Offline: return "Game Store Not Configured";
     default: return "Game Store Unavailable";
@@ -961,13 +994,16 @@ std::string RetroStoreClient::FriendlyErrorTitle(const StoreError& err) {
 std::string RetroStoreClient::FriendlyErrorBody(const StoreError& err) {
   switch (err.kind) {
     case StoreErrorKind::Unauthorized:
-      return "This console isn't authorized to access the online ROM catalog right now. "
-             "Ask the server owner to check your access token, or press (B) to play local Retro games.";
+      return "Your server token is invalid or was revoked. Open Settings -> Server & Account to "
+             "re-enroll this console, or press (B) to play local Retro games.";
+    case StoreErrorKind::Forbidden:
+      return "Online Retro Store access isn't enabled for this device on the server. "
+             "Ask the server admin to enable Retro Store scope, or press (B) for local games.";
     case StoreErrorKind::RateLimited:
       return "Too many catalog requests in a short time. Wait a few seconds and press (Y) to retry.";
     case StoreErrorKind::Offline:
-      return "No online ROM catalog URL is configured on this console yet. "
-             "Press (B) to return to your local Retro library.";
+      return "No online ROM catalog server is connected yet. Open Settings -> Server & Account to "
+             "connect a server, or press (B) for your local Retro library.";
     default:
       return "Couldn't reach your online ROM catalog right now. Your local Retro games "
              "are still ready to play offline — press (Y) to retry or (B) to return to Retro.";

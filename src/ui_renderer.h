@@ -15,11 +15,12 @@ namespace kk {
 enum class SettingsView {
   Menu = 0,
   Wifi = 1,
-  Streaming = 2,
-  DisplayAudio = 3,
-  RetroLib = 4,
-  System = 5,
-  ManageStorage = 6,
+  Server = 2,
+  Streaming = 3,
+  DisplayAudio = 4,
+  RetroLib = 5,
+  System = 6,
+  ManageStorage = 7,
 };
 
 struct UiState {
@@ -116,6 +117,17 @@ struct UiState {
   int live_ms = 12;
   int resume_remaining_secs = 220;
 
+  // Server enrollment & account state
+  std::string enroll_url_draft;
+  std::string enroll_user_code;
+  std::string enroll_verification_uri;
+  std::string enroll_verification_uri_complete;
+  std::string enroll_status_line;
+  bool enroll_starting = false;
+  bool enroll_failed = false;
+  int enroll_expires_remaining = 0;
+  std::string server_status_banner;
+
   std::string error_title;
   std::string error_body;
   uint32_t anim_tick_ms = 0;
@@ -196,6 +208,8 @@ class UiRenderer {
   void RenderManageStoragePage(const RetroLibrary& retro, const AppConfig& cfg, const UiState& ui);
   void RenderStorageBar(int x, int y, int w, int h, const StorageInfo& st, bool force_low = false);
   void RenderStoreSearchModal(const UiState& ui);
+  void RenderEnrollUrlModal(const UiState& ui);
+  void RenderEnrollCodeModal(const UiState& ui);
   void RenderRetroFallbackArt(int x, int y, int w, int h, float r, const RetroGame& g);
   void RenderRetroInfoModal(const RetroLibrary& retro, const DownloadSnapshot& downloads,
                             const AppConfig& cfg, const UiState& ui);

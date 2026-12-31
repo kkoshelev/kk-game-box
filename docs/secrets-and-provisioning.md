@@ -1,8 +1,12 @@
-# Secrets, Private Files & SD Provisioning Guide
+# Secrets, Private Files & Provisioning Guide
 
-**KK Game Box** is designed so your public/shared firmware images and Git repositories contain **zero secrets**. Every password, private key, Wi-Fi PSK, and per-console token lives strictly outside Git and is stamped onto each handheld's `STORAGE` partition (or injected from a local `chmod 700` prebake folder at build time).
+**KK Game Box** is designed so your public/shared firmware images and Git repositories contain **zero secrets**.
 
-This page documents **every single private file** you (or your AI agent) need to generate or store, with **safe placeholder examples** and exact creation commands.
+There are two ways to provision a handheld:
+1. **Zero-Touch On-Device Enrollment (Recommended with [`kk-game-server`](https://github.com/kkoshelev/kk-game-server)):** Flash a completely generic image with **zero prebaked secrets**. On the handheld, connect Wi-Fi, open **Settings → Server & Account → Connect to Server (Enroll)**, enter your server URL (e.g., `https://play.example.com`), and approve the displayed `ABCD-EFGH` code / QR code in the server's Web Admin UI. `kk-game-box` automatically saves its scoped Bearer token (`chmod 600`), configures `config.json`, and **auto-pairs** its locally generated Moonlight TLS certificate against allowed streaming hosts via `POST /api/streaming/servers/{server}:pairClient` (the RSA private key never leaves the handheld). Use **Settings → Server & Account → Leave Server** (`POST /api/devices/me:leave`) anytime to revoke and sign out cleanly.
+2. **Offline / Prebaked SD Provisioning (Direct Mode or Pre-Staged Personal Fleet):** Stage files strictly outside Git in a local `chmod 700` folder and inject them via `tools/burn-sd.sh` or `tools/provision-sd.sh`.
+
+This page documents **every private file** for offline/prebaked setups, with **safe placeholder examples** and exact creation commands.
 
 ---
 
@@ -34,48 +38,45 @@ This page documents **every single private file** you (or your AI agent) need to
 
 ## Detailed Secret Inventory (With Redacted Examples)
 
-### 1. Moonlight Client Certificate (`moonlight-cache/`) — **Required**
-Every handheld needs a paired client certificate to query `/applist`, download `/appasset` covers, and stream from your Sunshine / Apollo / Vibepollo host(s).
+### 1. Moonlight Client Certificate (`moonlight-cache/`) — **Auto-Generated When Enrolled, or Manual in Direct Mode**
+Every handheld needs a paired client certificate to stream from your Sunshine / Apollo / Vibepollo host(s).
 
-- **Files:** `client.pem`, `key.pem` (`0600`), `client.p12` (`0600`), `uniqueid.dat`
-- **Example `uniqueid.dat`:**
-  ```text
-  0123456789abcdef
-  ```
-- **How to generate & pair (on the handheld or any Linux machine with `moonlight-embedded`):**
-  ```bash
-  mkdir -p ~/.rocknix/prebake/moonlight-cache
-  moonlight pair -keydir ~/.rocknix/prebake/moonlight-cache <HOST_IP_OR_DOMAIN>
-  # Enter the 4-digit PIN shown in your Sunshine / Apollo / Vibepollo Web UI -> PIN page.
-  # Repeat against a 2nd host using the SAME -keydir so one cert works on all hosts:
-  moonlight pair -keydir ~/.rocknix/prebake/moonlight-cache -port 48009 <HOST2_IP_OR_DOMAIN>
-  chmod 600 ~/.rocknix/prebake/moonlight-cache/key.pem ~/.rocknix/prebake/moonlight-cache/client.p12
-  ```
-- **Important for Apollo / Vibepollo:** After pairing, open the host's Web Admin UI -> **Devices**, locate the new client, and grant **Launch applications** + **Input** permissions (2nd+ paired clients default to view-only).
-- **Per-console isolation (recommended for friends):** Generate a *separate* `-keydir` per friend handheld so you can unpair/revoke one friend's console without affecting anyone else.
+- **Zero-Touch Auto-Pairing (with `kk-game-server`):** When a handheld is enrolled with `scopeStreaming: true`, `kk-game-box` automatically generates its RSA client certificate + private key on-device (`/storage/.cache/moonlight/{client.pem,key.pem,uniqueid.dat}`, `chmod 600`), runs `moonlight pair`, and submits the 4-digit PIN via `POST /api/streaming/servers/{server}:pairClient` — zero manual pairing steps needed! You can also re-run pairing anytime from **Settings → Server & Account → Auto-Pair Streaming Hosts**.
+- **Manual Pairing (Direct Mode or pre-staged SD cards):**
+  - **Files:** `client.pem`, `key.pem` (`0600`), `client.p12` (`0600`), `uniqueid.dat`
+  - **Example `uniqueid.dat`:**
+    ```text
+    0123456789abcdef
+    ```
+  - **How to generate & pair (on the handheld or any Linux machine with `moonlight`):**
+    ```bash
+    mkdir -p ~/.rocknix/prebake/moonlight-cache
+    moonlight pair -keydir ~/.rocknix/prebake/moonlight-cache <HOST_IP_OR_DOMAIN>
+    # Enter the 4-digit PIN shown in your Sunshine / Apollo / Vibepollo Web UI -> PIN page.
+    # Repeat against a 2nd host using the SAME -keydir so one cert works on all hosts:
+    moonlight pair -keydir ~/.rocknix/prebake/moonlight-cache -port 48009 <HOST2_IP_OR_DOMAIN>
+    chmod 600 ~/.rocknix/prebake/moonlight-cache/key.pem ~/.rocknix/prebake/moonlight-cache/client.p12
+    ```
+  - **Important for Apollo / Vibepollo:** After manual pairing, open the host's Web Admin UI -> **Devices**, locate the new client, and grant **Launch applications** + **Input** permissions (2nd+ paired clients default to view-only).
+  - **Per-console isolation (recommended for friends):** Generate a *separate* `-keydir` per friend handheld (or use zero-touch enrollment) so you can unpair/revoke one console without affecting anyone else.
 
 ---
 
-### 2. Companion API Bearer Token (`handheld-token` -> `/storage/.config/kk-game-box/wake_token`) — **Optional (Tier 1 & 2 Only)**
-Used only if `wake_api_base` is set in `config.json`. Skip completely in Direct Mode.
+### 2. Companion API Bearer Token (`/storage/.config/kk-game-box/wake_token`) — **Auto-Issued by Enrollment or Manual**
+Used whenever connected to [`kk-game-server`](https://github.com/kkoshelev/kk-game-server) or another Companion API server. Skip completely in Direct Mode.
 
-- **Handheld file (`/storage/.config/kk-game-box/wake_token`, `chmod 600`):**
-  ```text
-  a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718
-  ```
-- **Companion server file (`tokens.txt`, `chmod 600`, one `device_name:token` per line):**
-  ```text
-  # Hot-reloaded — delete a line to revoke a lost console immediately
-  rg503-livingroom:a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718
-  rg351v-friend1:9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3928
-  ```
-- **How to generate:**
-  ```bash
-  TOKEN=$(openssl rand -hex 24)
-  printf '%s\n' "$TOKEN" > ~/.rocknix/prebake/handheld-token
-  chmod 600 ~/.rocknix/prebake/handheld-token
-  # Append "rg503-livingroom:${TOKEN}" to your Companion API server's tokens.txt (chmod 600)
-  ```
+- **Recommended (Zero-Touch Enrollment):** Issued automatically on approval of **Settings → Server & Account → Connect to Server (Enroll)**, stored hashed (SHA-256) in `kk-game-server`'s device registry (`devices.db`) with per-device scopes (`scopeRetro`, `scopeStreaming`, `allowedServers[]`, optional `tierOverride`), and persisted on the handheld at `/storage/.config/kk-game-box/wake_token` (`chmod 600`). Revoke instantly from the server's Web Admin UI or from the handheld via **Settings → Server & Account → Leave Server** (`POST /api/devices/me:leave`).
+- **Manual fallback (legacy `tokens.txt` or standalone Companion API):**
+  - **Handheld file (`/storage/.config/kk-game-box/wake_token`, `chmod 600`):**
+    ```text
+    a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718
+    ```
+  - **How to generate:**
+    ```bash
+    TOKEN=$(openssl rand -hex 24)
+    printf '%s\n' "$TOKEN" > ~/.rocknix/prebake/handheld-token
+    chmod 600 ~/.rocknix/prebake/handheld-token
+    ```
 
 ---
 

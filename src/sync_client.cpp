@@ -1,5 +1,6 @@
 #include "sync_client.h"
 #include "config.h"
+#include "stream_runner.h"
 #include "wifi_manager.h"
 
 #include <algorithm>
@@ -31,6 +32,88 @@ size_t CurlWriteToString(void* ptr, size_t size, size_t nmemb, void* userdata) {
   if (s->size() + total > 16 * 1024 * 1024) return 0;  // 16 MB safety cap
   s->append(static_cast<char*>(ptr), total);
   return total;
+}
+
+size_t CurlCaptureEtag(char* buffer, size_t size, size_t nitems, void* userdata) {
+  auto* out_etag = static_cast<std::string*>(userdata);
+  size_t total = size * nitems;
+  if (!out_etag) return total;
+  std::string line(buffer, total);
+  std::string low = line;
+  std::transform(low.begin(), low.end(), low.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (low.rfind("etag:", 0) == 0) {
+    std::string val = line.substr(5);
+    while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) val.erase(val.begin());
+    while (!val.empty() && (val.back() == '\r' || val.back() == '\n' || val.back() == ' ')) {
+      val.pop_back();
+    }
+    if (!val.empty()) *out_etag = val;
+  }
+  return total;
+}
+
+std::string TrimTrailingSlash(std::string s) {
+  while (!s.empty() && s.back() == '/') s.pop_back();
+  return s;
+}
+
+std::string NormalizeBaseUrl(std::string url) {
+  while (!url.empty() && std::isspace(static_cast<unsigned char>(url.front()))) url.erase(url.begin());
+  while (!url.empty() && std::isspace(static_cast<unsigned char>(url.back()))) url.pop_back();
+  if (url.empty()) return "";
+  if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+    url = "https://" + url;
+  }
+  return TrimTrailingSlash(url);
+}
+
+std::string UrlEncodeSegment(const std::string& s) {
+  static const char* kHex = "0123456789ABCDEF";
+  std::string out;
+  out.reserve(s.size() * 2);
+  for (unsigned char c : s) {
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+        c == '-' || c == '_' || c == '.' || c == '~') {
+      out.push_back(static_cast<char>(c));
+    } else {
+      out.push_back('%');
+      out.push_back(kHex[(c >> 4) & 0xF]);
+      out.push_back(kHex[c & 0xF]);
+    }
+  }
+  return out;
+}
+
+// Parses Google AIP-193 error envelope: {"error":{"code":401,"status":"UNAUTHENTICATED","message":"..."}}
+void ParseAipError(long http_code, const std::string& body,
+                   std::string* out_status, std::string* out_message) {
+  std::string status;
+  std::string msg;
+  try {
+    auto j = json::parse(body);
+    if (j.contains("error") && j["error"].is_object()) {
+      status = j["error"].value("status", "");
+      msg = j["error"].value("message", "");
+    } else if (j.contains("error") && j["error"].is_string()) {
+      msg = j["error"].get<std::string>();
+    } else if (j.contains("message") && j["message"].is_string()) {
+      msg = j["message"].get<std::string>();
+    }
+  } catch (...) {
+  }
+  if (status.empty()) {
+    if (http_code == 400) status = "INVALID_ARGUMENT";
+    else if (http_code == 401) status = "UNAUTHENTICATED";
+    else if (http_code == 403) status = "PERMISSION_DENIED";
+    else if (http_code == 404 || http_code == 410) status = "NOT_FOUND";
+    else if (http_code == 409) status = "FAILED_PRECONDITION";
+    else if (http_code == 429) status = "RESOURCE_EXHAUSTED";
+    else if (http_code == 502 || http_code == 503) status = "UNAVAILABLE";
+    else if (http_code >= 500) status = "INTERNAL";
+  }
+  if (out_status) *out_status = status;
+  if (out_message) *out_message = msg;
 }
 
 std::string RandomUuid() {
@@ -79,7 +162,7 @@ std::string ExtractXmlTag(const std::string& xml, const std::string& tag, size_t
 bool IsInternalApp(const std::string& title) {
   std::string low = title;
   std::transform(low.begin(), low.end(), low.begin(),
-                 [](unsigned char c) { return std::tolower(c); });
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return low == "desktop" || low == "remote input" || low == "remote monitor" ||
          low.find("virtual display") != std::string::npos;
 }
@@ -110,6 +193,47 @@ bool SendWolMagicPacket(const std::string& mac_str) {
   return sent == static_cast<ssize_t>(sizeof(pkt));
 }
 
+uint64_t Fnv1a64(const std::string& s) {
+  uint64_t h = 14695981039346656037ULL;
+  for (unsigned char c : s) {
+    h ^= c;
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+ServerRuntimeState ParseStreamingServerJson(const json& sj) {
+  ServerRuntimeState st;
+  st.id = sj.value("serverId", sj.value("id", ""));
+  st.state = sj.value("state", "OFFLINE");
+  std::string up = st.state;
+  std::transform(up.begin(), up.end(), up.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+  st.state = up;
+
+  st.running = (up == "READY" || up == "BUSY" || up == "PAUSED" || up == "BOOTING");
+  st.ready = (up == "READY" || up == "BUSY" || up == "PAUSED");
+  st.reachable = st.ready;
+  st.wake_elapsed_secs = sj.value("wakeElapsedSecs", 0);
+  st.active_sessions = sj.value("activeSessions", 0);
+  st.paused_app = sj.value("pausedApp", false) || (up == "PAUSED");
+  st.busy = (up == "BUSY") || (st.active_sessions > 0);
+  st.paused_secs = sj.value("pausedSecs", 0);
+  st.pause_timeout_secs = sj.value("pauseTimeoutSecs", 300);
+
+  if (sj.contains("runningApp") && sj["runningApp"].is_object()) {
+    const auto& ra = sj["runningApp"];
+    st.current_game_id = ra.value("appId", "");
+    st.active_app_name = ra.value("title", "");
+  }
+  if (sj.contains("capabilities") && sj["capabilities"].is_object()) {
+    const auto& cap = sj["capabilities"];
+    st.can_wake = cap.value("canWake", true);
+    st.can_close_app = cap.value("canCloseApp", false);
+  }
+  return st;
+}
+
 }  // namespace
 
 SyncClient::SyncClient(const AppConfig& cfg, bool demo_mode, const std::string& demo_covers_dir)
@@ -117,7 +241,7 @@ SyncClient::SyncClient(const AppConfig& cfg, bool demo_mode, const std::string& 
       demo_mode_(demo_mode),
       streaming_tab_mode_(static_cast<int>(cfg.streaming_tab_mode)) {
   curl_global_init(CURL_GLOBAL_DEFAULT);
-  unique_id_ = LoadUniqueId();
+  unique_id_ = LoadUniqueId(cfg);
 
   if (demo_mode_) {
     PopulateDemoSnapshot();
@@ -148,13 +272,145 @@ SyncClient::~SyncClient() {
   curl_global_cleanup();
 }
 
-std::string SyncClient::LoadUniqueId() const {
-  std::ifstream f(cfg_.moonlight_cert_dir + "/uniqueid.dat");
+AppConfig SyncClient::CopyConfig() const {
+  std::lock_guard<std::mutex> lk(cfg_mu_);
+  return cfg_;
+}
+
+void SyncClient::UpdateConfig(const AppConfig& cfg) {
+  {
+    std::lock_guard<std::mutex> lk(cfg_mu_);
+    cfg_ = cfg;
+    unique_id_ = LoadUniqueId(cfg);
+  }
+  streaming_tab_mode_.store(static_cast<int>(cfg.streaming_tab_mode));
+  token_revoked_latch_.store(false);
+  streaming_forbidden_latch_.store(!cfg.scope_streaming);
+
+  {
+    std::lock_guard<std::mutex> lk(wake_mu_);
+    streaming_apps_etag_.clear();
+    applist_backoff_.clear();
+    autopair_backoff_until_.clear();
+    last_streaming_sync_epoch_ = 0;
+  }
+
+  {
+    std::lock_guard<std::mutex> lk(snap_mu_);
+    snapshot_.host.token_revoked = false;
+    snapshot_.host.auth_failed = false;
+    snapshot_.host.streaming_forbidden = !cfg.scope_streaming;
+    if (cfg.servers.empty() || !cfg.scope_streaming) {
+      snapshot_.servers.clear();
+      snapshot_.games.clear();
+    }
+    ++snapshot_.sync_seq;
+  }
+
+  if (!demo_mode_ && !cfg.servers.empty() && cfg.scope_streaming) {
+    LoadCachedCatalog();
+    if (streaming_tab_active_.load()) {
+      TriggerRefresh(/*include_apps=*/true);
+    }
+  }
+}
+
+std::string SyncClient::LoadUniqueId(const AppConfig& cfg) const {
+  std::ifstream f(cfg.moonlight_cert_dir + "/uniqueid.dat");
   if (!f) return "0123456789ABCDEF";
   std::string s;
   std::getline(f, s);
   while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ')) s.pop_back();
   return s.empty() ? "0123456789ABCDEF" : s;
+}
+
+std::string SyncClient::CertFingerprint(const AppConfig& cfg) const {
+  std::ifstream f(cfg.moonlight_cert_dir + "/client.pem", std::ios::binary);
+  if (!f) return "";
+  std::ostringstream ss;
+  ss << f.rdbuf();
+  std::string pem = ss.str();
+  if (pem.empty()) return "";
+  char buf[24];
+  std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(Fnv1a64(pem)));
+  return std::string(buf);
+}
+
+bool SyncClient::IsServerRecordedPaired(const AppConfig& cfg, const std::string& server_id) const {
+  std::string fp = CertFingerprint(cfg);
+  if (fp.empty()) return false;
+  std::ifstream f(cfg.cache_dir + "/paired_servers.json");
+  if (!f) return false;
+  try {
+    json j;
+    f >> j;
+    if (!j.is_object() || !j.contains(server_id) || !j[server_id].is_object()) return false;
+    return j[server_id].value("certFp", "") == fp;
+  } catch (...) {
+    return false;
+  }
+}
+
+void SyncClient::RecordServerPaired(const AppConfig& cfg, const std::string& server_id) const {
+  std::string fp = CertFingerprint(cfg);
+  if (fp.empty()) return;
+  try {
+    fs::create_directories(cfg.cache_dir);
+    std::string path = cfg.cache_dir + "/paired_servers.json";
+    json j = json::object();
+    {
+      std::ifstream in(path);
+      if (in) {
+        try {
+          json parsed;
+          in >> parsed;
+          if (parsed.is_object()) j = std::move(parsed);
+        } catch (...) {
+        }
+      }
+    }
+    j[server_id] = {
+        {"certFp", fp},
+        {"pairedAt", static_cast<int64_t>(std::time(nullptr))},
+    };
+    std::string tmp = path + ".tmp";
+    {
+      std::ofstream out(tmp, std::ios::trunc);
+      if (!out) return;
+      out << j.dump(2) << "\n";
+    }
+    fs::rename(tmp, path);
+  } catch (...) {
+  }
+}
+
+void SyncClient::InvalidateServerPairing(const std::string& server_id) {
+  AppConfig cfg = CopyConfig();
+  try {
+    std::string path = cfg.cache_dir + "/paired_servers.json";
+    json j = json::object();
+    {
+      std::ifstream in(path);
+      if (in) {
+        try {
+          in >> j;
+        } catch (...) {
+        }
+      }
+    }
+    if (j.is_object() && j.contains(server_id)) {
+      j.erase(server_id);
+      std::string tmp = path + ".tmp";
+      {
+        std::ofstream out(tmp, std::ios::trunc);
+        if (out) out << j.dump(2) << "\n";
+      }
+      fs::rename(tmp, path);
+    }
+  } catch (...) {
+  }
+  std::lock_guard<std::mutex> lk(wake_mu_);
+  autopair_backoff_until_.erase(server_id);
 }
 
 void SyncClient::Start() {
@@ -223,10 +479,15 @@ void SyncClient::SetStreamingTabActive(bool active) {
 
 void SyncClient::TriggerRefresh(bool include_apps) {
   if (demo_mode_) return;
+  // Explicit user refresh clears revocation latch so a newly re-enabled token can recover
+  token_revoked_latch_.store(false);
   {
     std::lock_guard<std::mutex> lk(wake_mu_);
     refresh_requested_ = true;
-    if (include_apps) refresh_apps_requested_ = true;
+    if (include_apps) {
+      refresh_apps_requested_ = true;
+      autopair_backoff_until_.clear();
+    }
   }
   wake_cv_.notify_all();
 }
@@ -264,6 +525,7 @@ void SyncClient::PopulateDemoSnapshot() {
 
   ServerRuntimeState s1;
   s1.id = "pc1";
+  s1.state = "READY";
   s1.running = true;
   s1.ready = true;
   s1.reachable = true;
@@ -272,6 +534,7 @@ void SyncClient::PopulateDemoSnapshot() {
 
   ServerRuntimeState s2;
   s2.id = "pc2";
+  s2.state = "BUSY";
   s2.running = true;
   s2.ready = true;
   s2.reachable = true;
@@ -282,17 +545,18 @@ void SyncClient::PopulateDemoSnapshot() {
   snapshot_.servers = {s1, s2};
 
   snapshot_.games = {
-      {"pc1", "PC 1", "101", "Neon Drift", "", 0x22D3EE, true},
-      {"pc1", "PC 1", "102", "Starfall Odyssey", "", 0x22D3EE, true},
-      {"pc2", "PC 2", "201", "Iron Crown", "", 0x34D399, true},
-      {"pc2", "PC 2", "202", "Crimson Horizon", "", 0x34D399, true},
-      {"pc1", "PC 1", "103", "Aether Quest", "", 0x22D3EE, false},
-      {"pc2", "PC 2", "203", "Shadow Keep", "", 0x34D399, true},
+      {"pc1", "PC 1", "101", "Neon Drift", "", "", 0x22D3EE, true, false},
+      {"pc1", "PC 1", "102", "Starfall Odyssey", "", "", 0x22D3EE, true, false},
+      {"pc2", "PC 2", "201", "Iron Crown", "", "", 0x34D399, true, false},
+      {"pc2", "PC 2", "202", "Crimson Horizon", "", "", 0x34D399, true, false},
+      {"pc1", "PC 1", "103", "Aether Quest", "", "", 0x22D3EE, false, false},
+      {"pc2", "PC 2", "203", "Shadow Keep", "", "", 0x34D399, true, false},
   };
 }
 
 void SyncClient::LoadCachedCatalog() {
-  std::string path = cfg_.cache_dir + "/catalog.json";
+  AppConfig cfg = CopyConfig();
+  std::string path = cfg.cache_dir + "/catalog.json";
   std::ifstream f(path);
   if (!f) return;
   try {
@@ -302,15 +566,17 @@ void SyncClient::LoadCachedCatalog() {
     if (j.contains("games") && j["games"].is_array()) {
       for (const auto& g : j["games"]) {
         GameEntry e;
-        std::string def_id = cfg_.servers.empty() ? "pc1" : cfg_.servers[0].id;
-        std::string def_lbl = cfg_.servers.empty() ? "PC 1" : cfg_.servers[0].label;
+        std::string def_id = cfg.servers.empty() ? "pc1" : cfg.servers[0].id;
+        std::string def_lbl = cfg.servers.empty() ? "PC 1" : cfg.servers[0].label;
         e.server_id = g.value("server_id", def_id);
         e.server_label = g.value("server_label", def_lbl);
         e.app_id = g.value("app_id", "");
         e.title = g.value("title", "");
         e.cover_path = g.value("cover_path", "");
+        e.cover_uri = g.value("cover_uri", "");
         e.accent_rgb = g.value("accent_rgb", 0x22D3EEu);
         e.is_hdr_supported = g.value("is_hdr_supported", false);
+        e.cached_from_server = g.value("cached_from_server", false);
         if (!e.title.empty() && !e.app_id.empty()) {
           if (!e.cover_path.empty() && !fs::exists(e.cover_path)) e.cover_path.clear();
           loaded.push_back(std::move(e));
@@ -324,8 +590,9 @@ void SyncClient::LoadCachedCatalog() {
 }
 
 void SyncClient::SaveCachedCatalog(const std::vector<GameEntry>& games) const {
+  AppConfig cfg = CopyConfig();
   try {
-    fs::create_directories(cfg_.cache_dir);
+    fs::create_directories(cfg.cache_dir);
     json j;
     j["updated_at"] = static_cast<int64_t>(std::time(nullptr));
     json arr = json::array();
@@ -336,12 +603,14 @@ void SyncClient::SaveCachedCatalog(const std::vector<GameEntry>& games) const {
           {"app_id", g.app_id},
           {"title", g.title},
           {"cover_path", g.cover_path},
+          {"cover_uri", g.cover_uri},
           {"accent_rgb", g.accent_rgb},
           {"is_hdr_supported", g.is_hdr_supported},
+          {"cached_from_server", g.cached_from_server},
       });
     }
     j["games"] = arr;
-    std::string path = cfg_.cache_dir + "/catalog.json";
+    std::string path = cfg.cache_dir + "/catalog.json";
     std::string tmp = path + ".tmp";
     {
       std::ofstream out(tmp, std::ios::trunc);
@@ -358,16 +627,24 @@ bool SyncClient::HttpGet(const std::string& url,
                          long* out_http_code,
                          const std::string& bearer_token,
                          bool use_client_cert,
-                         int timeout_secs) const {
+                         int timeout_secs,
+                         const std::string& if_none_match,
+                         std::string* out_etag) const {
   CURL* curl = curl_easy_init();
   if (!curl) return false;
 
   out_body->clear();
   if (out_http_code) *out_http_code = 0;
 
+  std::string captured_etag;
   curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlWriteToString);
   curl_easy_setopt(curl, CURLOPT_WRITEDATA, out_body);
+  if (out_etag) {
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, CurlCaptureEtag);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &captured_etag);
+  }
+  curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "gzip");
   curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_secs);
   curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, std::min(4, timeout_secs));
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
@@ -380,11 +657,16 @@ bool SyncClient::HttpGet(const std::string& url,
     std::string auth = "Authorization: Bearer " + bearer_token;
     headers = curl_slist_append(headers, auth.c_str());
   }
+  if (!if_none_match.empty()) {
+    std::string inm = "If-None-Match: " + if_none_match;
+    headers = curl_slist_append(headers, inm.c_str());
+  }
   curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
 
-  std::string cert_path = cfg_.moonlight_cert_dir + "/client.pem";
-  std::string key_path = cfg_.moonlight_cert_dir + "/key.pem";
   if (use_client_cert) {
+    AppConfig cfg = CopyConfig();
+    std::string cert_path = cfg.moonlight_cert_dir + "/client.pem";
+    std::string key_path = cfg.moonlight_cert_dir + "/key.pem";
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
     if (fs::exists(cert_path) && fs::exists(key_path)) {
@@ -397,18 +679,19 @@ bool SyncClient::HttpGet(const std::string& url,
   long code = 0;
   curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
   if (out_http_code) *out_http_code = code;
+  if (out_etag && !captured_etag.empty()) *out_etag = captured_etag;
 
   if (headers) curl_slist_free_all(headers);
   curl_easy_cleanup(curl);
-  return (res == CURLE_OK && code >= 200 && code < 300);
+  return (res == CURLE_OK && ((code >= 200 && code < 300) || code == 304));
 }
 
-bool SyncClient::HttpPost(const std::string& url,
-                          std::string* out_body,
-                          long* out_http_code,
-                          const std::string& bearer_token,
-                          int timeout_secs,
-                          const std::string& json_body) const {
+bool SyncClient::HttpPostRaw(const std::string& url,
+                             std::string* out_body,
+                             long* out_http_code,
+                             const std::string& bearer_token,
+                             int timeout_secs,
+                             const std::string& json_body) {
   CURL* curl = curl_easy_init();
   if (!curl) return false;
 
@@ -422,13 +705,14 @@ bool SyncClient::HttpPost(const std::string& url,
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlWriteToString);
   curl_easy_setopt(curl, CURLOPT_WRITEDATA, out_body);
   curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_secs);
-  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, std::min(4, timeout_secs));
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, std::min(5, timeout_secs));
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 1L);
   curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
 
   struct curl_slist* headers = nullptr;
   headers = curl_slist_append(headers, "Connection: close");
+  headers = curl_slist_append(headers, "Accept: application/json");
   if (!json_body.empty()) {
     headers = curl_slist_append(headers, "Content-Type: application/json");
   }
@@ -448,6 +732,15 @@ bool SyncClient::HttpPost(const std::string& url,
   return (res == CURLE_OK && code >= 200 && code < 300);
 }
 
+bool SyncClient::HttpPost(const std::string& url,
+                          std::string* out_body,
+                          long* out_http_code,
+                          const std::string& bearer_token,
+                          int timeout_secs,
+                          const std::string& json_body) const {
+  return HttpPostRaw(url, out_body, out_http_code, bearer_token, timeout_secs, json_body);
+}
+
 HostWakeState SyncClient::PollWakeStatusSync(std::vector<ServerRuntimeState>* out_servers,
                                              bool fresh) {
   HostWakeState hs;
@@ -456,18 +749,23 @@ HostWakeState SyncClient::PollWakeStatusSync(std::vector<ServerRuntimeState>* ou
     if (out_servers) *out_servers = snapshot_.servers;
     return snapshot_.host;
   }
-  if (cfg_.wake_api_base.empty()) {
+
+  AppConfig cfg = CopyConfig();
+  if (cfg.wake_api_base.empty()) {
     // Direct Mode (no Companion API): probe each configured server directly via HTTP /serverinfo
     bool any_up = false;
     bool any_wol = false;
     if (out_servers) out_servers->clear();
-    for (const auto& sc : cfg_.servers) {
+    for (const auto& sc : cfg.servers) {
       ServerRuntimeState st;
       st.id = sc.id;
       if (!sc.mac.empty()) any_wol = true;
-      if (FetchServerInfo(sc, &st)) {
+      if (FetchServerInfo(cfg, sc, &st)) {
         st.running = true;
+        st.state = st.busy ? "BUSY" : "READY";
         any_up = true;
+      } else {
+        st.state = "OFFLINE";
       }
       if (out_servers) out_servers->push_back(std::move(st));
     }
@@ -476,125 +774,195 @@ HostWakeState SyncClient::PollWakeStatusSync(std::vector<ServerRuntimeState>* ou
     hs.state = any_up ? "online" : (any_wol ? "offline" : "unknown");
     return hs;
   }
-  if (cfg_.wake_token.empty()) {
+
+  if (cfg.wake_token.empty()) {
     hs.token_missing = true;
     hs.auth_failed = true;
-    hs.last_error = "No wake token configured";
+    hs.aip_error_status = "UNAUTHENTICATED";
+    hs.last_error = "No access token configured";
     return hs;
   }
 
   std::string body;
   long code = 0;
-  std::string url = cfg_.wake_api_base + "/api/handheld/status" + (fresh ? "?fresh=1" : "");
-  if (!HttpGet(url, &body, &code, cfg_.wake_token, false, 6)) {
+  std::string base = TrimTrailingSlash(cfg.wake_api_base);
+  std::string url = base + "/api/streaming/servers" + (fresh ? "?fresh=true" : "");
+  if (!HttpGet(url, &body, &code, cfg.wake_token, false, 6)) {
     hs.http_code = code;
-    if (code == 401 || code == 403) {
+    ParseAipError(code, body, &hs.aip_error_status, &hs.aip_error_message);
+    if (code == 401 || hs.aip_error_status == "UNAUTHENTICATED") {
       hs.auth_failed = true;
+      hs.token_revoked = true;
+      token_revoked_latch_.store(true);
+    } else if (code == 403 || hs.aip_error_status == "PERMISSION_DENIED") {
+      hs.streaming_forbidden = true;
+      streaming_forbidden_latch_.store(true);
     }
-    hs.last_error = code ? ("HTTP " + std::to_string(code)) : "Wake API unreachable";
+    hs.last_error = !hs.aip_error_message.empty()
+                        ? hs.aip_error_message
+                        : (code ? ("HTTP " + std::to_string(code)) : "Streaming API unreachable");
     return hs;
   }
+
   hs.http_code = code;
+  token_revoked_latch_.store(false);
+  streaming_forbidden_latch_.store(false);
 
   try {
     json j = json::parse(body);
     hs.api_ok = true;
-    hs.state = j.value("state", "unknown");
-    hs.host_up = j.value("host_up", false);
-    hs.pending_wake = j.value("pending_wake", false);
-    hs.waking_elapsed_secs = j.value("waking_elapsed_secs", 0);
-    hs.pause_limit_secs = j.value("pause_limit_secs", 300);
-    hs.device_tag = j.value("device", "");
+    hs.device_tag = cfg.enrolled_device_name;
 
-    if (out_servers && j.contains("vms") && j["vms"].is_array()) {
-      out_servers->clear();
-      for (const auto& vj : j["vms"]) {
-        ServerRuntimeState st;
-        st.id = vj.value("id", "");
-        st.running = vj.value("running", false);
-        st.ready = vj.value("ready", false);
-        st.busy = vj.value("busy", false);
-        st.active_sessions = vj.value("activeSessions", 0);
-        st.paused_app = vj.value("paused_app", false);
-        st.paused_secs = vj.value("paused_secs", 0);
-        st.active_app_name = vj.value("appName", "");
-        st.reachable = st.ready;
-        out_servers->push_back(std::move(st));
+    std::vector<ServerRuntimeState> parsed;
+    if (j.contains("servers") && j["servers"].is_array()) {
+      for (const auto& sj : j["servers"]) {
+        ServerRuntimeState st = ParseStreamingServerJson(sj);
+        if (!st.id.empty()) parsed.push_back(std::move(st));
       }
     }
+
+    bool any_ready = false;
+    bool any_waking = false;
+    bool any_shutting_down = false;
+    bool any_offline = false;
+    int max_wake_elapsed = 0;
+    int max_pause_limit = 300;
+    for (const auto& st : parsed) {
+      if (st.ready) any_ready = true;
+      if (st.state == "WAKING" || st.state == "BOOTING") any_waking = true;
+      if (st.state == "SHUTTING_DOWN") any_shutting_down = true;
+      if (st.state == "OFFLINE") any_offline = true;
+      if (st.wake_elapsed_secs > max_wake_elapsed) max_wake_elapsed = st.wake_elapsed_secs;
+      if (st.pause_timeout_secs > 0) max_pause_limit = st.pause_timeout_secs;
+    }
+
+    hs.waking_elapsed_secs = max_wake_elapsed;
+    hs.pause_limit_secs = max_pause_limit;
+    if (any_ready) {
+      hs.state = "online";
+      hs.host_up = true;
+    } else if (any_waking) {
+      hs.state = "waking";
+      hs.host_up = false;
+      hs.pending_wake = true;
+    } else if (any_shutting_down) {
+      hs.state = "shutting_down";
+      hs.host_up = false;
+    } else if (any_offline) {
+      hs.state = "offline";
+      hs.host_up = false;
+    } else {
+      hs.state = "unknown";
+      hs.host_up = false;
+    }
+
+    if (out_servers) *out_servers = std::move(parsed);
   } catch (...) {
-    hs.last_error = "Invalid status JSON";
+    hs.last_error = "Invalid streaming servers JSON";
   }
   return hs;
 }
 
 bool SyncClient::SendWakeRequest(std::string* out_message, const std::string& server_id) {
+  AppConfig cfg = CopyConfig();
   if (demo_mode_) {
     if (out_message) {
-      *out_message = "Wake packet sent (~" + std::to_string(cfg_.wake_eta_secs) + "s boot time)";
+      *out_message = "Wake packet sent (~" + std::to_string(cfg.wake_eta_secs) + "s boot time)";
     }
     return true;
   }
-  if (cfg_.wake_api_base.empty()) {
+  if (cfg.wake_api_base.empty()) {
     // Direct Mode: send native LAN UDP Wake-on-LAN magic packet(s)
     bool any_sent = false;
-    for (const auto& s : cfg_.servers) {
+    for (const auto& s : cfg.servers) {
       if (!server_id.empty() && s.id != server_id) continue;
       if (!s.mac.empty() && SendWolMagicPacket(s.mac)) any_sent = true;
     }
     if (any_sent) {
-      if (out_message) *out_message = "Sent LAN Wake-on-LAN to " + cfg_.host_label + "...";
+      if (out_message) *out_message = "Sent LAN Wake-on-LAN to " + cfg.host_label + "...";
       return true;
     }
     if (out_message) *out_message = "No MAC address or Companion API configured for wake";
     return false;
   }
-  if (cfg_.wake_token.empty()) {
+  if (cfg.wake_token.empty()) {
     if (out_message) *out_message = "Console isn't authorized (missing access token)";
     return false;
   }
+
+  std::string target_id = server_id;
+  if (target_id.empty() && !cfg.servers.empty()) target_id = cfg.servers[0].id;
+  if (target_id.empty()) {
+    if (out_message) *out_message = "No streaming server configured to wake";
+    return false;
+  }
+
   std::string body;
   long code = 0;
-  std::string url = cfg_.wake_api_base + "/api/handheld/wake";
-  if (!HttpPost(url, &body, &code, cfg_.wake_token, 8)) {
+  std::string url = TrimTrailingSlash(cfg.wake_api_base) + "/api/streaming/servers/" +
+                    UrlEncodeSegment(target_id) + ":wake";
+  if (!HttpPost(url, &body, &code, cfg.wake_token, 8)) {
+    std::string aip_status, aip_msg;
+    ParseAipError(code, body, &aip_status, &aip_msg);
+    if (code == 401 || aip_status == "UNAUTHENTICATED") {
+      token_revoked_latch_.store(true);
+    } else if (code == 403 || aip_status == "PERMISSION_DENIED") {
+      streaming_forbidden_latch_.store(true);
+    }
     if (out_message) {
-      if (code == 401 || code == 403) {
-        *out_message = "Console isn't authorized (invalid access token)";
+      if (!aip_msg.empty()) {
+        *out_message = aip_msg;
+      } else if (code == 401) {
+        *out_message = "Console access was revoked — re-enroll in Settings";
+      } else if (code == 403) {
+        *out_message = "PC Streaming is not permitted for this console";
       } else if (code > 0) {
-        *out_message = cfg_.host_label + " wake service unavailable";
+        *out_message = cfg.host_label + " wake service unavailable";
       } else {
-        *out_message = "Cannot reach " + cfg_.host_label + " right now";
+        *out_message = "Cannot reach " + cfg.host_label + " right now";
       }
     }
     return false;
   }
+
   try {
     json j = json::parse(body);
-    if (out_message) *out_message = j.value("message", "Waking " + cfg_.host_label + "...");
-    return j.value("ok", true);
+    std::string disp = j.value("displayName", cfg.host_label);
+    std::string st = j.value("state", "WAKING");
+    if (out_message) {
+      if (st == "READY" || st == "BUSY" || st == "PAUSED") {
+        *out_message = disp + " is already awake";
+      } else {
+        *out_message = "Waking " + disp + " (~" + std::to_string(cfg.wake_eta_secs) + "s)...";
+      }
+    }
+    return true;
   } catch (...) {
-    if (out_message) *out_message = "Waking " + cfg_.host_label + "...";
+    if (out_message) *out_message = "Waking " + cfg.host_label + "...";
     return true;
   }
 }
 
 bool SyncClient::CancelServerApp(const std::string& server_id) {
   if (demo_mode_) return true;
+  AppConfig cfg = CopyConfig();
 
-  // Prefer Companion API POST /api/handheld/close -> host Admin API /api/apps/close.
-  // Works reliably for paused/cross-session games and avoids touching :47984 mTLS!
-  if (!cfg_.wake_api_base.empty() && !cfg_.wake_token.empty()) {
+  // Unified AIP endpoint: POST /api/streaming/servers/{server}:closeApp (empty body).
+  if (!cfg.wake_api_base.empty() && !cfg.wake_token.empty()) {
     std::string body;
     long code = 0;
-    std::string url = cfg_.wake_api_base + "/api/handheld/close";
-    std::string payload = std::string("{\"server\":\"") + server_id + "\"}";
-    if (HttpPost(url, &body, &code, cfg_.wake_token, 12, payload)) {
+    std::string url = TrimTrailingSlash(cfg.wake_api_base) + "/api/streaming/servers/" +
+                      UrlEncodeSegment(server_id) + ":closeApp";
+    if (HttpPost(url, &body, &code, cfg.wake_token, 12, "")) {
       return true;
     }
+    // 409 FAILED_PRECONDITION means server is offline / already idle; 403 means disallowed.
+    if (code == 409) return true;
+    if (code == 401 || code == 403) return false;
   }
 
   // Fallback to direct Moonlight HTTPS /cancel (Direct Mode / stock Sunshine)
-  for (const auto& s : cfg_.servers) {
+  for (const auto& s : cfg.servers) {
     if (s.id != server_id) continue;
     std::string body;
     long code = 0;
@@ -605,23 +973,135 @@ bool SyncClient::CancelServerApp(const std::string& server_id) {
   return false;
 }
 
+bool SyncClient::SubmitPairPin(const std::string& server_id, const std::string& pin,
+                               std::string* out_error) const {
+  if (demo_mode_) return true;
+  AppConfig cfg = CopyConfig();
+  if (cfg.wake_api_base.empty() || cfg.wake_token.empty()) {
+    if (out_error) *out_error = "No server token configured for auto-pairing";
+    return false;
+  }
+
+  std::string url = TrimTrailingSlash(cfg.wake_api_base) + "/api/streaming/servers/" +
+                    UrlEncodeSegment(server_id) + ":pairClient";
+  json req = {{"pin", pin}};
+  std::string body;
+  long code = 0;
+  if (!HttpPost(url, &body, &code, cfg.wake_token, 12, req.dump())) {
+    std::string status, msg;
+    ParseAipError(code, body, &status, &msg);
+    if (out_error) {
+      *out_error = !msg.empty() ? msg : ("Auto-pair failed (HTTP " + std::to_string(code) + ")");
+    }
+    return false;
+  }
+  return true;
+}
+
+bool SyncClient::CheckServerPairedMtls(const AppConfig& cfg, const ServerConfig& srv) const {
+  if (!StreamRunner::HasLocalClientCerts(cfg.moonlight_cert_dir)) return false;
+  std::string uid = LoadUniqueId(cfg);
+  std::string body;
+  long code = 0;
+  std::string url = "https://" + srv.host + ":" + std::to_string(srv.https_port) +
+                    "/serverinfo?uniqueid=" + uid + "&uuid=" + RandomUuid();
+  if (!HttpGet(url, &body, &code, "", true, 5)) {
+    return false;
+  }
+  if (body.find("<PairStatus>1</PairStatus>") != std::string::npos) {
+    return true;
+  }
+  // Fallback: some hosts require checking /applist status_code="200"
+  if (body.find("<root") != std::string::npos && body.find("status_code=\"200\"") != std::string::npos &&
+      body.find("<PairStatus>0</PairStatus>") == std::string::npos) {
+    return true;
+  }
+  return false;
+}
+
+bool SyncClient::EnsureServerPaired(const std::string& server_id, std::string* out_error) {
+  if (demo_mode_) return true;
+  AppConfig cfg = CopyConfig();
+  if (cfg.wake_api_base.empty() || cfg.wake_token.empty() || !cfg.scope_streaming) {
+    return StreamRunner::HasLocalClientCerts(cfg.moonlight_cert_dir);
+  }
+
+  const ServerConfig* target = nullptr;
+  for (const auto& s : cfg.servers) {
+    if (s.id == server_id) {
+      target = &s;
+      break;
+    }
+  }
+  if (!target) {
+    if (out_error) *out_error = "Unknown server: " + server_id;
+    return false;
+  }
+
+  // Fast path: already confirmed paired for current cert fingerprint
+  if (IsServerRecordedPaired(cfg, server_id)) return true;
+
+  // Probe live mTLS /serverinfo first in case certs were pre-provisioned on SD
+  if (CheckServerPairedMtls(cfg, *target)) {
+    RecordServerPaired(cfg, server_id);
+    return true;
+  }
+
+  // Zero-touch auto-pair: generate/reuse local TLS key, pair with PIN, submit via :pairClient!
+  std::fprintf(stderr, "[sync] auto-pairing local Moonlight client with %s (%s:%d)...\n",
+               target->id.c_str(), target->host.c_str(), target->http_port);
+  std::fflush(stderr);
+
+  std::string err;
+  bool ok = StreamRunner::PairWithServer(
+      *target, cfg.moonlight_cert_dir, cfg.moonlight_bin,
+      [this, server_id](const std::string& pin, std::string* pin_err) {
+        return SubmitPairPin(server_id, pin, pin_err);
+      },
+      &err);
+
+  if (ok) {
+    {
+      std::lock_guard<std::mutex> lk(cfg_mu_);
+      unique_id_ = LoadUniqueId(cfg_);
+    }
+    RecordServerPaired(cfg, server_id);
+    {
+      std::lock_guard<std::mutex> lk(snap_mu_);
+      snapshot_.cert_missing = false;
+      snapshot_.pairing_failed = false;
+      ++snapshot_.sync_seq;
+    }
+    std::fprintf(stderr, "[sync] auto-paired %s cleanly!\n", target->id.c_str());
+    std::fflush(stderr);
+    return true;
+  }
+
+  std::fprintf(stderr, "[sync] auto-pair failed for %s: %s\n", target->id.c_str(), err.c_str());
+  std::fflush(stderr);
+  if (out_error) *out_error = err;
+  return false;
+}
+
 bool SyncClient::QueryServerInfoSync(const std::string& server_id,
                                      ServerRuntimeState* out_state) const {
   if (!out_state) return false;
-  for (const auto& s : cfg_.servers) {
+  AppConfig cfg = CopyConfig();
+  for (const auto& s : cfg.servers) {
     if (s.id != server_id) continue;
     out_state->id = s.id;
-    return FetchServerInfo(s, out_state);
+    return FetchServerInfo(cfg, s, out_state);
   }
   return false;
 }
 
 bool SyncClient::CancelAndWaitClear(const std::string& server_id, int timeout_ms) {
   if (demo_mode_) return true;
+  AppConfig cfg = CopyConfig();
   CancelServerApp(server_id);
   auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   while (true) {
-    if (!cfg_.wake_api_base.empty()) {
+    if (!cfg.wake_api_base.empty()) {
       std::vector<ServerRuntimeState> srvs;
       HostWakeState hs = PollWakeStatusSync(&srvs, /*fresh=*/true);
       if (hs.api_ok) {
@@ -643,14 +1123,180 @@ bool SyncClient::CancelAndWaitClear(const std::string& server_id, int timeout_ms
   return false;
 }
 
-bool SyncClient::FetchServerInfo(const ServerConfig& srv, ServerRuntimeState* state) const {
+EnrollmentStartResult SyncClient::StartEnrollment(const std::string& server_url,
+                                                  const std::string& model,
+                                                  int hardware_tier,
+                                                  const std::string& app_version) {
+  EnrollmentStartResult res;
+  std::string base = NormalizeBaseUrl(server_url);
+  if (base.empty()) {
+    res.error_status = "INVALID_ARGUMENT";
+    res.error_message = "Please enter a valid server URL.";
+    return res;
+  }
+
+  json req = {
+      {"model", model.empty() ? "Unknown Handheld" : model},
+      {"hardwareTier", std::clamp(hardware_tier, 1, 3)},
+      {"appVersion", app_version},
+  };
+  std::string body;
+  long code = 0;
+  if (!HttpPostRaw(base + "/api/enrollments", &body, &code, "", 10, req.dump())) {
+    res.http_code = code;
+    ParseAipError(code, body, &res.error_status, &res.error_message);
+    if (res.error_message.empty()) {
+      res.error_message = code ? ("Server returned HTTP " + std::to_string(code))
+                               : "Could not reach server — check URL and Wi-Fi";
+    }
+    return res;
+  }
+
+  res.http_code = code;
+  try {
+    json j = json::parse(body);
+    res.device_code = j.value("deviceCode", "");
+    res.user_code = j.value("userCode", "");
+    res.verification_uri = j.value("verificationUri", "");
+    res.verification_uri_complete = j.value("verificationUriComplete", "");
+    res.expires_in = j.value("expiresIn", 600);
+    res.interval = std::max(2, j.value("interval", 5));
+    res.ok = !res.device_code.empty() && !res.user_code.empty();
+    if (!res.ok) {
+      res.error_status = "INTERNAL";
+      res.error_message = "Incomplete enrollment response from server.";
+    }
+  } catch (...) {
+    res.error_status = "INTERNAL";
+    res.error_message = "Invalid JSON response from server.";
+  }
+  return res;
+}
+
+EnrollmentPollResult SyncClient::PollEnrollment(const std::string& server_url,
+                                                const std::string& device_code) {
+  EnrollmentPollResult res;
+  std::string base = NormalizeBaseUrl(server_url);
+  if (base.empty() || device_code.empty()) {
+    res.status = "error";
+    res.error_status = "INVALID_ARGUMENT";
+    res.error_message = "Missing server URL or device code.";
+    return res;
+  }
+
+  json req = {{"deviceCode", device_code}};
+  std::string body;
+  long code = 0;
+  if (!HttpPostRaw(base + "/api/enrollments:poll", &body, &code, "", 10, req.dump())) {
+    res.http_code = code;
+    ParseAipError(code, body, &res.error_status, &res.error_message);
+    if (code == 410) {
+      res.status = "expired";
+    } else if (code == 429) {
+      res.status = "slow_down";
+    } else {
+      res.status = "error";
+    }
+    if (res.error_message.empty()) {
+      res.error_message = code ? ("HTTP " + std::to_string(code)) : "Network error while polling";
+    }
+    return res;
+  }
+
+  res.http_code = code;
+  try {
+    json j = json::parse(body);
+    res.status = j.value("status", "pending");
+    res.ok = true;
+    if (res.status == "approved" && j.contains("provisioning") && j["provisioning"].is_object()) {
+      const auto& p = j["provisioning"];
+      EnrollmentProvisioning prov;
+      prov.device_name = p.value("deviceName", "");
+      prov.device_token = p.value("deviceToken", "");
+      prov.server_url = NormalizeBaseUrl(p.value("serverUrl", base));
+      if (p.contains("branding") && p["branding"].is_object()) {
+        const auto& b = p["branding"];
+        prov.app_title = b.value("appTitle", "");
+        prov.host_label = b.value("hostLabel", "");
+        prov.icon_url = b.value("iconUrl", "");
+      }
+      if (p.contains("scopes") && p["scopes"].is_object()) {
+        const auto& sc = p["scopes"];
+        prov.scope_retro = sc.value("retroStore", true);
+        prov.scope_streaming = sc.value("streaming", false);
+        if (sc.contains("allowedServers") && sc["allowedServers"].is_array()) {
+          for (const auto& sid : sc["allowedServers"]) {
+            if (sid.is_string()) prov.allowed_servers.push_back(sid.get<std::string>());
+          }
+        }
+      }
+      if (p.contains("tierOverride") && p["tierOverride"].is_number_integer()) {
+        prov.tier_override = std::clamp(p["tierOverride"].get<int>(), 0, 3);
+      }
+      prov.retro_store_enabled = p.value("retroStoreEnabled", prov.scope_retro);
+      prov.retro_api_base = NormalizeBaseUrl(p.value("retroApiBase", ""));
+      prov.streaming_tab_mode = p.value("streamingTabMode", prov.scope_streaming ? "auto" : "off");
+      prov.wake_api_base = NormalizeBaseUrl(p.value("wakeApiBase", ""));
+
+      if (p.contains("servers") && p["servers"].is_array()) {
+        int idx = 0;
+        for (const auto& sj : p["servers"]) {
+          ++idx;
+          ServerConfig sc;
+          sc.id = sj.value("id", "pc" + std::to_string(idx));
+          sc.label = sj.value("label", "PC " + std::to_string(idx));
+          sc.vm_name = sj.value("vmName", sj.value("vm_name", sc.id));
+          sc.host = sj.value("host", "");
+          sc.http_port = sj.value("httpPort", sj.value("http_port", 47989));
+          sc.https_port = sj.value("httpsPort", sj.value("https_port", std::max(1, sc.http_port - 5)));
+          sc.mac = sj.value("mac", "");
+          sc.accent_rgb = sj.value("accentRgb", sj.value("accent_rgb", (idx % 2 == 1) ? 0x22D3EEu : 0x34D399u));
+          if (!sc.id.empty() && !sc.host.empty()) prov.servers.push_back(std::move(sc));
+        }
+      }
+      res.has_provisioning = !prov.device_token.empty();
+      res.provisioning = std::move(prov);
+    }
+  } catch (...) {
+    res.ok = false;
+    res.status = "error";
+    res.error_message = "Invalid poll response JSON.";
+  }
+  return res;
+}
+
+bool SyncClient::LeaveServer(std::string* out_error) const {
+  if (demo_mode_) return true;
+  AppConfig cfg = CopyConfig();
+  std::string base = TrimTrailingSlash(EffectiveServerUrl(cfg));
+  std::string tok = EffectiveRetroToken(cfg);
+  if (base.empty() || tok.empty()) return true;
+
+  std::string body;
+  long code = 0;
+  if (HttpPost(base + "/api/devices/me:leave", &body, &code, tok, 10, "")) {
+    return true;
+  }
+  // If token was already revoked (401), local leave should still succeed cleanly.
+  if (code == 401) return true;
+  std::string status, msg;
+  ParseAipError(code, body, &status, &msg);
+  if (out_error) {
+    *out_error = !msg.empty() ? msg : (code ? ("HTTP " + std::to_string(code)) : "Server unreachable");
+  }
+  return false;
+}
+
+bool SyncClient::FetchServerInfo(const AppConfig& cfg, const ServerConfig& srv,
+                                 ServerRuntimeState* state) const {
   std::string body;
   long code = 0;
   // Plain HTTP /serverinfo confirms direct reachability without mTLS load on :47984.
   // In Companion API mode, Vibepollo intentionally reports <currentgame>0</currentgame>
   // on /serverinfo for multi-client support, so never overwrite Companion API busy/appName!
+  std::string uid = LoadUniqueId(cfg);
   std::string url = "http://" + srv.host + ":" + std::to_string(srv.http_port) +
-                    "/serverinfo?uniqueid=" + unique_id_ + "&uuid=" + RandomUuid();
+                    "/serverinfo?uniqueid=" + uid + "&uuid=" + RandomUuid();
   if (!HttpGet(url, &body, &code, "", false, 4)) {
     return false;
   }
@@ -661,7 +1307,7 @@ bool SyncClient::FetchServerInfo(const ServerConfig& srv, ServerRuntimeState* st
   if (!cur.empty() && cur != "0") {
     state->current_game_id = cur;
     state->busy = true;
-  } else if (cfg_.wake_api_base.empty()) {
+  } else if (cfg.wake_api_base.empty()) {
     // In Direct Mode (stock Sunshine), <currentgame>0</currentgame> is authoritative
     state->current_game_id.clear();
     state->busy = false;
@@ -671,18 +1317,96 @@ bool SyncClient::FetchServerInfo(const ServerConfig& srv, ServerRuntimeState* st
   return true;
 }
 
-SyncClient::FetchAppsStatus SyncClient::FetchServerApps(const ServerConfig& srv,
+SyncClient::FetchAppsStatus SyncClient::FetchUnifiedServerApps(const AppConfig& cfg,
+                                                               std::vector<GameEntry>* out_games,
+                                                               bool fresh) {
+  if (cfg.wake_api_base.empty() || cfg.wake_token.empty()) {
+    return FetchAppsStatus::NetworkFailed;
+  }
+
+  std::string etag;
+  if (!fresh) {
+    std::lock_guard<std::mutex> lk(wake_mu_);
+    etag = streaming_apps_etag_;
+  }
+
+  std::string url = TrimTrailingSlash(cfg.wake_api_base) + "/api/streaming/servers/-/apps" +
+                    (fresh ? "?fresh=true" : "");
+  std::string body;
+  long code = 0;
+  std::string new_etag;
+  if (!HttpGet(url, &body, &code, cfg.wake_token, false, 10, etag, &new_etag)) {
+    if (code == 401) {
+      token_revoked_latch_.store(true);
+      return FetchAppsStatus::AuthOrPairingFailed;
+    }
+    if (code == 403) {
+      streaming_forbidden_latch_.store(true);
+      return FetchAppsStatus::AuthOrPairingFailed;
+    }
+    return FetchAppsStatus::NetworkFailed;
+  }
+
+  if (code == 304) {
+    return FetchAppsStatus::NotModified;
+  }
+
+  try {
+    json j = json::parse(body);
+    if (!j.contains("apps") || !j["apps"].is_array()) {
+      return FetchAppsStatus::NetworkFailed;
+    }
+
+    std::unordered_map<std::string, const ServerConfig*> srv_map;
+    for (const auto& s : cfg.servers) srv_map[s.id] = &s;
+
+    out_games->clear();
+    for (const auto& aj : j["apps"]) {
+      std::string sid = aj.value("serverId", "");
+      std::string aid = aj.value("appId", "");
+      std::string title = aj.value("title", "");
+      if (sid.empty() || aid.empty() || title.empty() || IsInternalApp(title)) continue;
+
+      const ServerConfig* sc = nullptr;
+      auto it = srv_map.find(sid);
+      if (it != srv_map.end()) sc = it->second;
+
+      GameEntry g;
+      g.server_id = sid;
+      g.server_label = sc ? sc->label : aj.value("serverDisplayName", sid);
+      g.app_id = aid;
+      g.title = title;
+      g.cover_uri = aj.value("coverUri", "");
+      g.accent_rgb = sc ? sc->accent_rgb : 0x22D3EEu;
+      g.is_hdr_supported = aj.value("hdrSupported", false);
+      g.cached_from_server = aj.value("cached", false);
+      out_games->push_back(std::move(g));
+    }
+
+    if (!new_etag.empty()) {
+      std::lock_guard<std::mutex> lk(wake_mu_);
+      streaming_apps_etag_ = new_etag;
+    }
+    return out_games->empty() ? FetchAppsStatus::EmptyList : FetchAppsStatus::Ok;
+  } catch (...) {
+    return FetchAppsStatus::NetworkFailed;
+  }
+}
+
+SyncClient::FetchAppsStatus SyncClient::FetchServerApps(const AppConfig& cfg,
+                                                        const ServerConfig& srv,
                                                         std::vector<GameEntry>* out_games) const {
-  std::string cert_path = cfg_.moonlight_cert_dir + "/client.pem";
-  std::string key_path = cfg_.moonlight_cert_dir + "/key.pem";
+  std::string cert_path = cfg.moonlight_cert_dir + "/client.pem";
+  std::string key_path = cfg.moonlight_cert_dir + "/key.pem";
   if (!fs::exists(cert_path) || !fs::exists(key_path)) {
     return FetchAppsStatus::AuthOrPairingFailed;
   }
 
   std::string body;
   long code = 0;
+  std::string uid = LoadUniqueId(cfg);
   std::string url = "https://" + srv.host + ":" + std::to_string(srv.https_port) +
-                    "/applist?uniqueid=" + unique_id_ + "&uuid=" + RandomUuid();
+                    "/applist?uniqueid=" + uid + "&uuid=" + RandomUuid();
   if (!HttpGet(url, &body, &code, "", true, 10)) {
     if (code == 401 || code == 403) return FetchAppsStatus::AuthOrPairingFailed;
     if (code == 0 || code >= 400) return FetchAppsStatus::AuthOrPairingFailed;
@@ -730,11 +1454,12 @@ SyncClient::FetchAppsStatus SyncClient::FetchServerApps(const ServerConfig& srv,
   return out_games->empty() ? FetchAppsStatus::EmptyList : FetchAppsStatus::Ok;
 }
 
-void SyncClient::EnsureCoverArt(GameEntry* game, const ServerConfig& srv) const {
+void SyncClient::EnsureCoverArt(const AppConfig& cfg, GameEntry* game,
+                                const ServerConfig* srv) const {
   try {
-    std::string cover_dir = cfg_.cache_dir + "/covers";
+    std::string cover_dir = cfg.cache_dir + "/covers";
     fs::create_directories(cover_dir);
-    std::string dest = cover_dir + "/" + srv.id + "_" + game->app_id + ".png";
+    std::string dest = cover_dir + "/" + game->server_id + "_" + game->app_id + ".png";
     if (fs::exists(dest) && fs::file_size(dest) > 256) {
       game->cover_path = dest;
       return;
@@ -742,10 +1467,30 @@ void SyncClient::EnsureCoverArt(GameEntry* game, const ServerConfig& srv) const 
 
     std::string body;
     long code = 0;
-    std::string url = "https://" + srv.host + ":" + std::to_string(srv.https_port) +
-                      "/appasset?uniqueid=" + unique_id_ + "&uuid=" + RandomUuid() +
-                      "&appid=" + game->app_id + "&AssetType=2&AssetIdx=0";
-    if (HttpGet(url, &body, &code, "", true, 12) && body.size() > 256) {
+    bool ok = false;
+
+    // 1. Prefer server-cached cover endpoint when available (works even while VMs are OFFLINE!)
+    if (!cfg.wake_api_base.empty() && !cfg.wake_token.empty()) {
+      std::string rel = !game->cover_uri.empty()
+                            ? game->cover_uri
+                            : ("/api/streaming/servers/" + UrlEncodeSegment(game->server_id) +
+                               "/apps/" + UrlEncodeSegment(game->app_id) + "/cover");
+      std::string url = (rel.rfind("http://", 0) == 0 || rel.rfind("https://", 0) == 0)
+                            ? rel
+                            : (TrimTrailingSlash(cfg.wake_api_base) + rel);
+      ok = HttpGet(url, &body, &code, cfg.wake_token, false, 10) && body.size() > 256;
+    }
+
+    // 2. Fallback to direct Moonlight HTTPS /appasset (Direct Mode or uncached host)
+    if (!ok && srv && StreamRunner::HasLocalClientCerts(cfg.moonlight_cert_dir)) {
+      std::string uid = LoadUniqueId(cfg);
+      std::string url = "https://" + srv->host + ":" + std::to_string(srv->https_port) +
+                        "/appasset?uniqueid=" + uid + "&uuid=" + RandomUuid() +
+                        "&appid=" + game->app_id + "&AssetType=2&AssetIdx=0";
+      ok = HttpGet(url, &body, &code, "", true, 12) && body.size() > 256;
+    }
+
+    if (ok) {
       std::string tmp = dest + ".tmp";
       {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
@@ -784,15 +1529,19 @@ void SyncClient::PerformFullSync(bool fetch_apps, bool fresh_status) {
   BatteryStatus batt = QueryBatteryStatus();
   int roms = CountLocalRetroRoms();
 
+  AppConfig cfg = CopyConfig();
   auto tab_mode = static_cast<StreamingTabMode>(streaming_tab_mode_.load());
   bool wifi_just_connected = (!prev_wifi_connected_ && wifi.connected) ||
                              (wifi_reconnect_pending_ && wifi.connected);
   prev_wifi_connected_ = wifi.connected;
   if (wifi.connected) wifi_reconnect_pending_ = false;
 
-  // Skip all server probes and never flash "Syncing..." when offline, AlwaysHide, or no servers configured
+  // Skip all server probes when offline, AlwaysHide, streaming disabled by scope,
+  // no servers configured, or token already known revoked (until user re-enrolls or refreshes).
   bool should_sync_streaming =
-      (tab_mode != StreamingTabMode::AlwaysHide) && !cfg_.servers.empty() && wifi.connected;
+      (tab_mode != StreamingTabMode::AlwaysHide) && cfg.scope_streaming &&
+      !streaming_forbidden_latch_.load() && !token_revoked_latch_.load() &&
+      !cfg.servers.empty() && wifi.connected;
 
   if (!should_sync_streaming) {
     std::lock_guard<std::mutex> lk(snap_mu_);
@@ -800,6 +1549,8 @@ void SyncClient::PerformFullSync(bool fetch_apps, bool fresh_status) {
     if (!wifi_nets.empty()) snapshot_.wifi_networks = std::move(wifi_nets);
     snapshot_.battery = batt;
     snapshot_.local_rom_count = roms;
+    snapshot_.host.streaming_forbidden = !cfg.scope_streaming || streaming_forbidden_latch_.load();
+    snapshot_.host.token_revoked = token_revoked_latch_.load();
     snapshot_.syncing = false;
     ++snapshot_.sync_seq;
     return;
@@ -826,12 +1577,9 @@ void SyncClient::PerformFullSync(bool fetch_apps, bool fresh_status) {
   HostWakeState host = PollWakeStatusSync(&api_servers, fresh_status);
 
   // Merge runtime state per configured server.
-  // In Direct Mode (wake_api_base empty), api_servers already holds live /serverinfo probes.
-  // In Companion API mode, if the API transiently failed (!host.api_ok), preserve last-known
-  // busy/paused/appName instead of falsely marking busy servers as idle!
   std::vector<ServerRuntimeState> merged_servers;
-  const bool direct_mode = cfg_.wake_api_base.empty();
-  for (const auto& sc : cfg_.servers) {
+  const bool direct_mode = cfg.wake_api_base.empty();
+  for (const auto& sc : cfg.servers) {
     ServerRuntimeState st;
     st.id = sc.id;
     if (direct_mode || host.api_ok) {
@@ -850,12 +1598,11 @@ void SyncClient::PerformFullSync(bool fetch_apps, bool fresh_status) {
       }
     }
     if (!direct_mode && (!host.api_ok || host.state == "online" || st.ready)) {
-      FetchServerInfo(sc, &st);
+      FetchServerInfo(cfg, sc, &st);
     }
     merged_servers.push_back(st);
   }
 
-  // Keep existing cached games per server if that server is currently offline/unreachable
   std::vector<GameEntry> existing_games;
   {
     std::lock_guard<std::mutex> lk(snap_mu_);
@@ -864,80 +1611,156 @@ void SyncClient::PerformFullSync(bool fetch_apps, bool fresh_status) {
 
   int64_t now_epoch = static_cast<int64_t>(std::time(nullptr));
 
+  // Zero-touch auto-pairing for any reachable server that isn't paired locally yet!
+  if (!direct_mode && host.api_ok && cfg.scope_streaming && !cfg.wake_token.empty()) {
+    for (size_t i = 0; i < cfg.servers.size() && !paused_.load() && running_.load(); ++i) {
+      const auto& sc = cfg.servers[i];
+      auto& st = merged_servers[i];
+      st.paired_locally = IsServerRecordedPaired(cfg, sc.id);
+      if (st.reachable && !st.paired_locally) {
+        int64_t backoff_until = 0;
+        {
+          std::lock_guard<std::mutex> lk(wake_mu_);
+          auto it = autopair_backoff_until_.find(sc.id);
+          if (it != autopair_backoff_until_.end()) backoff_until = it->second;
+        }
+        if (now_epoch >= backoff_until) {
+          std::string pair_err;
+          if (EnsureServerPaired(sc.id, &pair_err)) {
+            st.paired_locally = true;
+          } else {
+            std::lock_guard<std::mutex> lk(wake_mu_);
+            autopair_backoff_until_[sc.id] = now_epoch + 120;
+          }
+        }
+      }
+    }
+  }
+
   std::vector<GameEntry> fresh_games;
   bool any_server_updated = false;
   bool any_pairing_failed = false;
   bool any_applist_empty = false;
   int apps_queried = 0;
+  bool unified_apps_used = false;
 
-  bool cert_missing = (!fs::exists(cfg_.moonlight_cert_dir + "/client.pem") ||
-                       !fs::exists(cfg_.moonlight_cert_dir + "/key.pem"));
+  // 1. Companion API mode: fetch server-cached apps & covers via GET /api/streaming/servers/-/apps
+  //    (with ETag/304) — works even when all streaming VMs are OFFLINE!
+  if (!direct_mode && host.api_ok && !paused_.load() && running_.load()) {
+    ++apps_queried;
+    std::vector<GameEntry> unified;
+    FetchAppsStatus ust = FetchUnifiedServerApps(cfg, &unified, /*fresh=*/fetch_apps);
+    if (ust == FetchAppsStatus::NotModified) {
+      unified_apps_used = true;
+      fresh_games = existing_games;
+      // Fill any missing cover files on disk for cached entries
+      std::unordered_map<std::string, const ServerConfig*> srv_map;
+      for (const auto& s : cfg.servers) srv_map[s.id] = &s;
+      bool covers_updated = false;
+      for (auto& g : fresh_games) {
+        if (paused_.load() || !running_.load()) break;
+        if (g.cover_path.empty() || !fs::exists(g.cover_path)) {
+          auto it = srv_map.find(g.server_id);
+          EnsureCoverArt(cfg, &g, it != srv_map.end() ? it->second : nullptr);
+          if (!g.cover_path.empty()) covers_updated = true;
+        }
+      }
+      if (covers_updated) any_server_updated = true;
+    } else if (ust == FetchAppsStatus::Ok) {
+      unified_apps_used = true;
+      any_server_updated = true;
+      std::unordered_map<std::string, const ServerConfig*> srv_map;
+      for (const auto& s : cfg.servers) srv_map[s.id] = &s;
+      for (auto& g : unified) {
+        if (paused_.load() || !running_.load()) break;
+        auto it = srv_map.find(g.server_id);
+        EnsureCoverArt(cfg, &g, it != srv_map.end() ? it->second : nullptr);
+        fresh_games.push_back(std::move(g));
+      }
+    } else if (ust == FetchAppsStatus::EmptyList) {
+      unified_apps_used = true;
+      any_applist_empty = true;
+    }
+  }
 
-  for (size_t i = 0; i < cfg_.servers.size(); ++i) {
-    const auto& sc = cfg_.servers[i];
-    const auto& st = merged_servers[i];
-    auto& backoff = applist_backoff_[sc.id];
+  // 2. Direct Mode (or fallback if unified server apps endpoint unavailable): direct NVHTTPS /applist
+  if (!unified_apps_used) {
+    for (size_t i = 0; i < cfg.servers.size(); ++i) {
+      const auto& sc = cfg.servers[i];
+      const auto& st = merged_servers[i];
+      auto& backoff = applist_backoff_[sc.id];
 
-    // Query NVHTTPS /applist only when this server is reachable and either:
-    //  - explicit user/boot refresh (fetch_apps == true), OR
-    //  - first attempt / backoff timer has elapsed (never retry every 10s on failure or empty list).
-    bool due_for_server =
-        st.reachable && !paused_.load() && running_.load() &&
-        (fetch_apps || backoff.next_applist_epoch == 0 || now_epoch >= backoff.next_applist_epoch);
+      bool due_for_server =
+          st.reachable && !paused_.load() && running_.load() &&
+          (fetch_apps || backoff.next_applist_epoch == 0 || now_epoch >= backoff.next_applist_epoch);
 
-    if (due_for_server) {
-      ++apps_queried;
-      std::vector<GameEntry> srv_games;
-      FetchAppsStatus fst = FetchServerApps(sc, &srv_games);
-      if (fst == FetchAppsStatus::Ok && !srv_games.empty()) {
-        backoff.applist_failures = 0;
-        backoff.next_applist_epoch = now_epoch + 300;
-        any_server_updated = true;
-        for (auto& g : srv_games) {
-          if (paused_.load() || !running_.load()) break;
-          EnsureCoverArt(&g, sc);
-          fresh_games.push_back(std::move(g));
+      if (due_for_server) {
+        ++apps_queried;
+        std::vector<GameEntry> srv_games;
+        FetchAppsStatus fst = FetchServerApps(cfg, sc, &srv_games);
+        if (fst == FetchAppsStatus::Ok && !srv_games.empty()) {
+          backoff.applist_failures = 0;
+          backoff.next_applist_epoch = now_epoch + 300;
+          any_server_updated = true;
+          for (auto& g : srv_games) {
+            if (paused_.load() || !running_.load()) break;
+            EnsureCoverArt(cfg, &g, &sc);
+            fresh_games.push_back(std::move(g));
+          }
+        } else {
+          if (fst == FetchAppsStatus::AuthOrPairingFailed) any_pairing_failed = true;
+          if (fst == FetchAppsStatus::EmptyList) any_applist_empty = true;
+          ++backoff.applist_failures;
+          int64_t delay_secs = (backoff.applist_failures <= 1)
+                                   ? 60
+                                   : (backoff.applist_failures == 2 ? 120 : 300);
+          backoff.next_applist_epoch = now_epoch + delay_secs;
+          std::fprintf(stderr,
+                       "[sync] applist failed for %s (status=%d failures=%d), backing off %lds\n",
+                       sc.id.c_str(), static_cast<int>(fst), backoff.applist_failures,
+                       static_cast<long>(delay_secs));
+          std::fflush(stderr);
+          for (const auto& old : existing_games) {
+            if (old.server_id == sc.id) fresh_games.push_back(old);
+          }
         }
       } else {
-        if (fst == FetchAppsStatus::AuthOrPairingFailed) any_pairing_failed = true;
-        if (fst == FetchAppsStatus::EmptyList) any_applist_empty = true;
-        ++backoff.applist_failures;
-        int64_t delay_secs = (backoff.applist_failures <= 1)
-                                 ? 60
-                                 : (backoff.applist_failures == 2 ? 120 : 300);
-        backoff.next_applist_epoch = now_epoch + delay_secs;
-        std::fprintf(stderr,
-                     "[sync] applist failed for %s (status=%d failures=%d), backing off %lds\n",
-                     sc.id.c_str(), static_cast<int>(fst), backoff.applist_failures,
-                     static_cast<long>(delay_secs));
-        std::fflush(stderr);
         for (const auto& old : existing_games) {
           if (old.server_id == sc.id) fresh_games.push_back(old);
         }
       }
-    } else {
-      // Preserve cached entries for this server without altering backoff on other servers
-      for (const auto& old : existing_games) {
-        if (old.server_id == sc.id) fresh_games.push_back(old);
-      }
     }
   }
 
+  bool cert_missing = (!fs::exists(cfg.moonlight_cert_dir + "/client.pem") ||
+                       !fs::exists(cfg.moonlight_cert_dir + "/key.pem"));
+  // If any server is reachable and still missing pairing after auto-pair attempt, surface NotPaired
+  if (!direct_mode && host.api_ok) {
+    bool any_reachable_unpaired = false;
+    for (const auto& st : merged_servers) {
+      if (st.reachable && !st.paired_locally) any_reachable_unpaired = true;
+    }
+    if (any_reachable_unpaired) any_pairing_failed = true;
+  }
+
   if (any_server_updated) {
-    // Sort deterministically: alphabetical by title, then server label
     std::sort(fresh_games.begin(), fresh_games.end(), [](const GameEntry& a, const GameEntry& b) {
       std::string ta = a.title, tb = b.title;
-      std::transform(ta.begin(), ta.end(), ta.begin(), [](unsigned char c) { return std::tolower(c); });
-      std::transform(tb.begin(), tb.end(), tb.begin(), [](unsigned char c) { return std::tolower(c); });
+      std::transform(ta.begin(), ta.end(), ta.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      std::transform(tb.begin(), tb.end(), tb.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
       if (ta != tb) return ta < tb;
       return a.server_label < b.server_label;
     });
     SaveCachedCatalog(fresh_games);
   }
 
-  std::fprintf(stderr, "[sync] wifi=%d host=%s api_ok=%d auth_fail=%d games=%zu nets=%zu apps_queried=%d\n",
+  std::fprintf(stderr,
+               "[sync] wifi=%d host=%s api_ok=%d auth_fail=%d forb=%d games=%zu nets=%zu unified=%d\n",
                wifi.connected ? 1 : 0, host.state.c_str(), host.api_ok ? 1 : 0,
-               host.auth_failed ? 1 : 0, fresh_games.size(), wifi_nets.size(), apps_queried);
+               host.auth_failed ? 1 : 0, host.streaming_forbidden ? 1 : 0,
+               fresh_games.size(), wifi_nets.size(), unified_apps_used ? 1 : 0);
   std::fflush(stderr);
 
   {
@@ -956,7 +1779,7 @@ void SyncClient::PerformFullSync(bool fetch_apps, bool fresh_status) {
     snapshot_.cert_missing = cert_missing;
     if (any_server_updated) {
       snapshot_.games = std::move(fresh_games);
-      snapshot_.pairing_failed = false;
+      snapshot_.pairing_failed = any_pairing_failed;
       snapshot_.applist_empty = false;
     } else if (apps_queried > 0) {
       snapshot_.pairing_failed = any_pairing_failed;

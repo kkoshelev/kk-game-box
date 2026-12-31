@@ -1,5 +1,6 @@
 #include "ui_renderer.h"
 #include "config.h"
+#include "qr_code.h"
 
 #include <SDL_image.h>
 #include <algorithm>
@@ -170,17 +171,32 @@ StreamingStatusCopy BuildStreamingStatusCopy(StreamingIssue issue,
       break;
 
     case StreamingIssue::Unauthorized:
-      c.badge = "ACCESS TOKEN INVALID";
-      c.title = "Console Access Not Authorized";
-      c.body = "This console isn't authorized to connect to " + host_lbl +
-               " right now. Your access token may be invalid or revoked — "
-               "ask the server owner to re-authorize this console.";
+      c.badge = "ACCESS REVOKED";
+      c.title = "Re-Enroll This Console";
+      c.body = "Your access token for " + host_lbl +
+               " is invalid or was revoked. Open Settings -> Server & Account to "
+               "re-enroll this console with a fresh code.";
+      c.action_label = "Enroll in Settings";
       c.pill_bg = 0x32161A;
       c.pill_bd = kRed;
       c.pill_fg = kRed;
       c.border_col = kRed;
       c.glow_col = kRed;
       c.glow_alpha = 40;
+      break;
+
+    case StreamingIssue::StreamingDisabledByScope:
+      c.badge = "RETRO-ONLY DEVICE";
+      c.title = "PC Streaming Not Enabled";
+      c.body = "PC Streaming isn't enabled for this handheld on " + host_lbl +
+               ". Your Retro Store and local games continue working normally — "
+               "ask the server admin to grant Streaming access or hide this tab in Settings.";
+      c.action_label = "Open Server Settings";
+      c.pill_bg = kBgSurface;
+      c.pill_bd = kBorderMuted;
+      c.pill_fg = kTextSecondary;
+      c.border_col = kBorderMuted;
+      c.glow_alpha = 20;
       break;
 
     case StreamingIssue::NotPaired:
@@ -727,7 +743,8 @@ void UiRenderer::RenderBottomBar(const SystemSnapshot& snap, const RetroLibrary&
   };
 
   if (ui.modal == ModalType::InUseWarning || ui.modal == ModalType::AdvancedModeConfirm ||
-      ui.modal == ModalType::RetroDeleteConfirm || ui.modal == ModalType::CancelAllDownloadsConfirm) {
+      ui.modal == ModalType::RetroDeleteConfirm || ui.modal == ModalType::CancelAllDownloadsConfirm ||
+      ui.modal == ModalType::LeaveServerConfirm) {
     draw_centered_footer({
         {true, "A", "Confirm", kGold, kGold, kTextSecondary},
         {true, "B", "Cancel", kTextSecondary, kTextSecondary, kTextSecondary},
@@ -735,11 +752,19 @@ void UiRenderer::RenderBottomBar(const SystemSnapshot& snap, const RetroLibrary&
     return;
   }
 
-  if (ui.modal == ModalType::StoreSearch) {
+  if (ui.modal == ModalType::EnrollCode) {
+    draw_centered_footer({
+        {true, "B", "Cancel", kTextSecondary, kTextWhite, kTextSecondary},
+    });
+    return;
+  }
+
+  if (ui.modal == ModalType::StoreSearch || ui.modal == ModalType::EnrollUrl) {
+    bool is_enroll = (ui.modal == ModalType::EnrollUrl);
     draw_centered_footer({
         {true, "A", "Type", kGold, kGold, kTextSecondary},
         {true, "X", "Delete", kTextSecondary, kTextWhite, kTextSecondary},
-        {false, "START", "Search", kSky, kSkySoft, kSkySoft},
+        {false, "START", is_enroll ? "Connect" : "Search", kSky, kSkySoft, kSkySoft},
         {true, "B", "Cancel", kTextSecondary, kTextWhite, kTextSecondary},
     });
     return;
@@ -1000,7 +1025,9 @@ void UiRenderer::RenderBottomBar(const SystemSnapshot& snap, const RetroLibrary&
 
   if (ui.settings_view != SettingsView::Wifi) {
     std::vector<FootItem> items;
-    if (ui.settings_view == SettingsView::Streaming) {
+    if (ui.settings_view == SettingsView::Server) {
+      items.push_back({true, "A", "Select", kGold, kGold, kTextSecondary});
+    } else if (ui.settings_view == SettingsView::Streaming) {
       items.push_back({true, "A", "Change / Toggle", kGold, kGold, kTextSecondary});
     } else if (ui.settings_view == SettingsView::DisplayAudio ||
                ui.settings_view == SettingsView::RetroLib) {
@@ -2809,6 +2836,170 @@ void UiRenderer::RenderStoreSearchModal(const UiState& ui) {
   draw_act(bx4, cw3, 3, "Search", true);
 }
 
+void UiRenderer::RenderEnrollUrlModal(const UiState& ui) {
+  bool wide = (mode_ == LayoutMode::Wide16x9);
+  int mw = std::min(width_ - 40, wide ? 656 : 604);
+  int mh = wide ? 386 : 362;
+  int mx = (width_ - mw) / 2;
+  int my = (height_ - (wide ? 46 : 44) - mh) / 2;
+
+  gfx_.DrawGlowBox(mx, my, mw, mh, 16.0f, 14, kSky, 55);
+  gfx_.DrawRoundedBox(mx, my, mw, mh, 16.0f, kBgModal, 255, 2.0f, kSky, 255);
+
+  int pad = 20;
+  int ix = mx + pad;
+  int iw = mw - pad * 2;
+  DrawText(font_h2_, "Connect to KK Game Server", ix, my + 16, kSkySoft, 255, iw);
+
+  int bx = ix, by = my + 48, bh = 42;
+  gfx_.DrawRoundedBox(bx, by, iw, bh, 10.0f, kBgCanvas, 255, 1.5f, kSky, 255);
+  if (ui.enroll_url_draft.empty()) {
+    DrawText(font_body_, "https://play.example.com",
+             bx + 14, by + (bh - TTF_FontHeight(font_body_)) / 2, kTextDim, 255, iw - 28);
+  } else {
+    DrawText(font_h2_, ui.enroll_url_draft + "_",
+             bx + 14, by + (bh - TTF_FontHeight(font_h2_)) / 2, kTextWhite, 255, iw - 28);
+  }
+
+  static const std::vector<std::vector<std::string>> kRows = {
+      {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
+      {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"},
+      {"a", "s", "d", "f", "g", "h", "j", "k", "l", ":"},
+      {"z", "x", "c", "v", "b", "n", "m", ".", "-", "/"},
+  };
+
+  int cur_y = by + bh + 14;
+  int gap = 6;
+  int kh = wide ? 38 : 35;
+  int kw = (iw - gap * 9) / 10;
+
+  for (size_t r = 0; r < kRows.size(); ++r) {
+    int cols = static_cast<int>(kRows[r].size());
+    int row_w = cols * kw + (cols - 1) * gap;
+    int rx = ix + (iw - row_w) / 2;
+    for (int c = 0; c < cols; ++c) {
+      bool sel = (ui.osk_row == static_cast<int>(r) && ui.osk_col == c);
+      int kx = rx + c * (kw + gap);
+      if (sel) gfx_.DrawGlowBox(kx, cur_y, kw, kh, 8.0f, 6, kGold, 80);
+      gfx_.DrawRoundedBox(kx, cur_y, kw, kh, 8.0f, sel ? kGold : kBgSurface, 255,
+                          sel ? 0.0f : 1.0f, kBorderMuted, 170);
+      DrawText(font_bold_, kRows[r][c], kx + kw / 2, cur_y + (kh - TTF_FontHeight(font_bold_)) / 2,
+               sel ? kTextDark : kTextWhite, 255, 0, true);
+    }
+    cur_y += kh + gap;
+  }
+
+  // Row 4: Clear (0) | https:// (1) | Del (2) | Connect (3)
+  int cw0 = 84, cw2 = 72, cw3 = 136;
+  int cw1 = iw - cw0 - cw2 - cw3 - gap * 3;
+  auto draw_act = [&](int kx, int w, int col_idx, const char* lbl, bool primary) {
+    bool sel = (ui.osk_row == 4 && ui.osk_col == col_idx);
+    if (sel) gfx_.DrawGlowBox(kx, cur_y, w, kh, 8.0f, 6, primary ? kSky : kGold, 80);
+    uint32_t bg = sel ? kGold : (primary ? kSky : kBgSurface);
+    uint32_t fg = (sel || primary) ? kTextDark : kTextWhite;
+    gfx_.DrawRoundedBox(kx, cur_y, w, kh, 8.0f, bg, 255, (sel || primary) ? 0.0f : 1.0f, kBorderMuted, 170);
+    DrawText(font_bold_, lbl, kx + w / 2, cur_y + (kh - TTF_FontHeight(font_bold_)) / 2, fg, 255, 0, true);
+  };
+  draw_act(ix, cw0, 0, "Clear", false);
+  draw_act(ix + cw0 + gap, cw1, 1, "https://", false);
+  draw_act(ix + cw0 + cw1 + gap * 2, cw2, 2, "Del", false);
+  draw_act(ix + cw0 + cw1 + cw2 + gap * 3, cw3, 3, "Connect", true);
+}
+
+void UiRenderer::RenderEnrollCodeModal(const UiState& ui) {
+  bool wide = (mode_ == LayoutMode::Wide16x9);
+  int mw = std::min(width_ - 44, wide ? 670 : 580);
+  int mh = wide ? 336 : 326;
+  int mx = (width_ - mw) / 2;
+  int my = (height_ - (wide ? 46 : 44) - mh) / 2;
+
+  uint32_t accent = ui.enroll_failed ? kRed : kSky;
+  gfx_.DrawGlowBox(mx, my, mw, mh, 16.0f, 14, accent, 55);
+  gfx_.DrawRoundedBox(mx, my, mw, mh, 16.0f, kBgModal, 255, 2.0f, accent, 255);
+
+  std::string badge = ui.enroll_failed ? "ENROLLMENT FAILED"
+                                       : (ui.enroll_starting ? "CONNECTING..." : "DEVICE ENROLLMENT");
+  int pw = MeasureTextWidth(font_badge_, badge) + 24;
+  gfx_.DrawRoundedBox(width_ / 2 - pw / 2, my + 18, pw, 24, 12.0f,
+                      ui.enroll_failed ? kRedPillBg : kSkyPillBg, 255, 1.2f,
+                      ui.enroll_failed ? kRed : kSkyPillBd, 255);
+  DrawText(font_badge_, badge, width_ / 2, my + 18 + (24 - TTF_FontHeight(font_badge_)) / 2,
+           ui.enroll_failed ? kRed : kSkySoft, 255, 0, true);
+
+  if (ui.enroll_starting || ui.enroll_user_code.empty()) {
+    DrawText(font_title_, ui.enroll_failed ? "Could Not Start Enrollment" : "Requesting Device Code...",
+             width_ / 2, my + 96, kTextWhite, 255, mw - 48, true);
+    DrawWrappedText(font_body_,
+                    ui.enroll_status_line.empty() ? "Contacting server..." : ui.enroll_status_line,
+                    mx + 36, my + 146, mw - 72, 24, 4, kTextSecondary, 255, true);
+    return;
+  }
+
+  std::string qr_url = !ui.enroll_verification_uri_complete.empty()
+                           ? ui.enroll_verification_uri_complete
+                           : ui.enroll_verification_uri;
+  QrMatrix qr = EncodeQrCode(qr_url);
+  bool has_qr = (qr.size > 0);
+
+  int content_y = my + 56;
+  int info_x = mx + 26;
+  int info_w = mw - 52;
+
+  if (has_qr) {
+    int qr_box = wide ? 210 : 176;
+    int qx = mx + 26;
+    int qy = content_y + ((my + mh - 24 - content_y) - qr_box) / 2;
+    gfx_.DrawRoundedBox(qx, qy, qr_box, qr_box, 12.0f, 0xFFFFFF, 255);
+
+    int quiet = 3;
+    int total_mod = qr.size + quiet * 2;
+    int mod_px = std::max(2, (qr_box - 12) / total_mod);
+    int draw_sz = mod_px * qr.size;
+    int ox = qx + (qr_box - draw_sz) / 2;
+    int oy = qy + (qr_box - draw_sz) / 2;
+
+    SDL_SetRenderDrawColor(ren_, 12, 16, 24, 255);
+    for (int y = 0; y < qr.size; ++y) {
+      for (int x = 0; x < qr.size; ++x) {
+        if (qr.At(x, y)) {
+          SDL_Rect rc{ox + x * mod_px, oy + y * mod_px, mod_px, mod_px};
+          SDL_RenderFillRect(ren_, &rc);
+        }
+      }
+    }
+
+    info_x = qx + qr_box + 24;
+    info_w = (mx + mw - 24) - info_x;
+  }
+
+  DrawText(font_body_, "Scan QR or visit:", info_x, content_y + 4, kTextSecondary, 255, info_w);
+  std::string visit_uri = !ui.enroll_verification_uri.empty() ? ui.enroll_verification_uri : qr_url;
+  DrawText(font_bold_, visit_uri, info_x, content_y + 28, kSkySoft, 255, info_w);
+
+  int code_y = content_y + 66;
+  int code_h = 62;
+  gfx_.DrawRoundedBox(info_x, code_y, info_w, code_h, 12.0f, kBgCanvas, 255, 1.8f, kGold, 255);
+  DrawText(font_hero_, ui.enroll_user_code, info_x + info_w / 2,
+           code_y + (code_h - TTF_FontHeight(font_hero_)) / 2, kGold, 255, info_w - 16, true);
+
+  std::string exp_line;
+  if (ui.enroll_expires_remaining > 0 && !ui.enroll_failed) {
+    int mins = ui.enroll_expires_remaining / 60;
+    int secs = ui.enroll_expires_remaining % 60;
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "Code expires in %d:%02d", mins, secs);
+    exp_line = buf;
+  }
+  int st_y = code_y + code_h + 16;
+  DrawWrappedText(font_body_,
+                  ui.enroll_status_line.empty() ? "Waiting for approval in Web Admin..."
+                                                : ui.enroll_status_line,
+                  info_x, st_y, info_w, 22, 3, ui.enroll_failed ? kRed : kTextWhite);
+  if (!exp_line.empty()) {
+    DrawText(font_small_, exp_line, info_x, my + mh - 36, kTextDim, 255, info_w);
+  }
+}
+
 void UiRenderer::RenderRetroTab(const SystemSnapshot& snap, const RetroLibrary& retro,
                                 const DownloadSnapshot& downloads,
                                 VideoPreviewPlayer* video_preview, const DeviceProfile& device,
@@ -2965,10 +3156,32 @@ void UiRenderer::RenderSettingsMenu(const SystemSnapshot& snap, const RetroLibra
                              ? (snap.wifi.ssid + (snap.wifi.ip_addr.empty() ? "" : (" • " + snap.wifi.ip_addr)))
                              : "Offline";
 
+  bool enrolled = IsDeviceEnrolled(cfg);
+  std::string srv_url = EffectiveServerUrl(cfg);
+  std::string short_srv = srv_url;
+  if (short_srv.rfind("https://", 0) == 0) short_srv = short_srv.substr(8);
+  else if (short_srv.rfind("http://", 0) == 0) short_srv = short_srv.substr(7);
+
+  std::string server_sub;
+  uint32_t server_sub_col = kTextSecondary;
+  if (snap.host.token_revoked) {
+    server_sub = "Access Revoked • Re-Enroll";
+    server_sub_col = kRed;
+  } else if (enrolled) {
+    server_sub = (!cfg.enrolled_device_name.empty() ? (cfg.enrolled_device_name + " • ") : "") +
+                 (short_srv.empty() ? "Connected" : short_srv);
+    server_sub_col = kGreen;
+  } else {
+    server_sub = "Not Connected • Enroll";
+    server_sub_col = kGoldSoft;
+  }
+
   std::string stream_sub;
   uint32_t stream_sub_col = kTextSecondary;
   if (cfg.streaming_tab_mode == StreamingTabMode::AlwaysHide) {
     stream_sub = "Hidden (Offline Mode)";
+  } else if (!cfg.scope_streaming || snap.host.streaming_forbidden) {
+    stream_sub = "Disabled (Retro-Only)";
   } else if (cfg.streaming_tab_mode == StreamingTabMode::Auto && cfg.servers.empty()) {
     stream_sub = "Auto • No servers";
   } else if (cfg.streaming_tab_mode == StreamingTabMode::Auto && !snap.wifi.connected) {
@@ -2978,7 +3191,7 @@ void UiRenderer::RenderSettingsMenu(const SystemSnapshot& snap, const RetroLibra
                  " (" + std::to_string(kbps / 1000) + " Mbps)";
     StreamingIssue issue = ResolveStreamingIssue(cfg, snap);
     if (issue == StreamingIssue::Unauthorized) {
-      stream_sub = "Not Authorized";
+      stream_sub = "Access Revoked";
       stream_sub_col = kRed;
     }
   }
@@ -2996,6 +3209,7 @@ void UiRenderer::RenderSettingsMenu(const SystemSnapshot& snap, const RetroLibra
   };
   std::vector<SettingItem> items = {
       {"Wi-Fi & Network", wifi_sub, snap.wifi.connected ? kGreen : kTextSecondary},
+      {"Server & Account", server_sub, server_sub_col},
       {"Streaming", stream_sub, stream_sub_col},
       {"Display & Audio", da_sub, kTextSecondary},
       {"Retro Library", retro_sub, kTextSecondary},
@@ -3004,7 +3218,7 @@ void UiRenderer::RenderSettingsMenu(const SystemSnapshot& snap, const RetroLibra
   };
 
   int n = static_cast<int>(items.size());
-  int gap = 10;
+  int gap = (n >= 7) ? 8 : 10;
   int row_h = ((bot_y - top_y) - gap * (n - 1)) / n;
 
   if (!wide) {
@@ -3085,6 +3299,39 @@ void UiRenderer::RenderSettingsMenu(const SystemSnapshot& snap, const RetroLibra
         {"Saved Networks", std::to_string(snap.wifi.saved_count) + " saved", kTextWhite},
     });
   } else if (sel == 1) {
+    std::string badge = snap.host.token_revoked ? "Revoked" : (enrolled ? "Enrolled" : "Not Connected");
+    uint32_t bbg = snap.host.token_revoked ? kRedPillBg : (enrolled ? kGreenPillBg : kAmberPillBg);
+    uint32_t bbd = snap.host.token_revoked ? kRed : (enrolled ? kGreenPillBd : kAmberPillBd);
+    uint32_t bfg = snap.host.token_revoked ? kRed : (enrolled ? kGreen : kGoldSoft);
+    int bw = MeasureTextWidth(font_badge_, badge) + 24;
+    gfx_.DrawRoundedBox(px + pw - bw, top_y + 18, bw, 28, 14.0f, bbg, 255, 1.2f, bbd, 255);
+    DrawText(font_badge_, badge, px + pw - bw / 2,
+             top_y + 18 + (28 - TTF_FontHeight(font_badge_)) / 2, bfg, 255, 0, true);
+    if (enrolled) {
+      std::string scopes_lbl;
+      if (cfg.scope_retro && cfg.scope_streaming && !snap.host.streaming_forbidden) {
+        scopes_lbl = "Retro Store + Streaming";
+      } else if (cfg.scope_retro) {
+        scopes_lbl = "Retro Store Only";
+      } else if (cfg.scope_streaming && !snap.host.streaming_forbidden) {
+        scopes_lbl = "PC Streaming Only";
+      } else {
+        scopes_lbl = "None";
+      }
+      draw_kv_rows({
+          {"Server", short_srv.empty() ? "Configured" : short_srv, kSkySoft},
+          {"Device Name", cfg.enrolled_device_name.empty() ? ShortDeviceTag(device) : cfg.enrolled_device_name, kTextWhite},
+          {"Permissions", scopes_lbl, kGoldSoft},
+          {"Streaming Hosts", std::to_string(cfg.servers.size()) + (cfg.servers.size() == 1 ? " host" : " hosts"), kTextSecondary},
+      });
+    } else {
+      DrawWrappedText(font_body_,
+                      "Connect this handheld to your KK Game Server with zero manual config files.\n\n"
+                      "Press (A) to enter your server URL and display an enrollment code & QR code "
+                      "for one-click approval.",
+                      px, top_y + 80, pw, 24, 6, kTextSecondary);
+    }
+  } else if (sel == 2) {
     if (cfg.streaming_tab_mode == StreamingTabMode::AlwaysHide) {
       draw_kv_rows({
           {"Streaming Tab", "Always Hide", kGoldSoft},
@@ -3100,9 +3347,10 @@ void UiRenderer::RenderSettingsMenu(const SystemSnapshot& snap, const RetroLibra
       std::string st_lbl = "Ready";
       uint32_t st_col = kGreen;
       if (issue == StreamingIssue::NoWifi) { st_lbl = "Hidden (Offline)"; st_col = kTextSecondary; }
+      else if (issue == StreamingIssue::StreamingDisabledByScope) { st_lbl = "Retro-Only Scope"; st_col = kTextSecondary; }
       else if (issue == StreamingIssue::NoServers) { st_lbl = "No Servers"; st_col = kTextSecondary; }
-      else if (issue == StreamingIssue::Unauthorized) { st_lbl = "Not Authorized"; st_col = kRed; }
-      else if (issue == StreamingIssue::NotPaired) { st_lbl = "Not Paired"; st_col = kGoldSoft; }
+      else if (issue == StreamingIssue::Unauthorized) { st_lbl = "Access Revoked"; st_col = kRed; }
+      else if (issue == StreamingIssue::NotPaired) { st_lbl = "Auto-Pairing"; st_col = kGoldSoft; }
       else if (issue == StreamingIssue::HostSleeping) { st_lbl = "Server Sleeping"; st_col = kGoldSoft; }
       else if (issue == StreamingIssue::ServerDown) { st_lbl = "Unavailable"; st_col = kRed; }
       draw_kv_rows({
@@ -3112,12 +3360,12 @@ void UiRenderer::RenderSettingsMenu(const SystemSnapshot& snap, const RetroLibra
           {"Launch Tip / HUD", std::string(cfg.show_launch_osd ? "Tip On" : "Tip Off") + " • " + (cfg.show_stats_hud ? "HUD On" : "HUD Off"), kTextSecondary},
       });
     }
-  } else if (sel == 2) {
+  } else if (sel == 3) {
     draw_kv_rows({
         {"Screen Brightness", std::to_string(ui.brightness_pct) + "%", kGoldSoft},
         {"Speaker Volume", std::to_string(ui.volume_pct) + "%", kGoldSoft},
     });
-  } else if (sel == 3) {
+  } else if (sel == 4) {
     if (ui.storage.dual_card) {
       draw_kv_rows({
           {"Indexed Library", std::to_string(retro.TotalSystemCount()) + " systems • " + std::to_string(retro.TotalGameCount()) + " games", kGoldSoft},
@@ -3133,7 +3381,7 @@ void UiRenderer::RenderSettingsMenu(const SystemSnapshot& snap, const RetroLibra
           {"Preview Audio", cfg.retro_video_muted ? "Muted" : "Low Volume", kTextWhite},
       });
     }
-  } else if (sel == 4) {
+  } else if (sel == 5) {
     int bw = MeasureTextWidth(font_badge_, "EmulationStation") + 24;
     gfx_.DrawRoundedBox(px + pw - bw, top_y + 18, bw, 28, 14.0f, kAmberPillBg, 255, 1.2f, kGoldBorderDim, 255);
     DrawText(font_badge_, "EmulationStation", px + pw - bw / 2,
@@ -3163,7 +3411,8 @@ void UiRenderer::RenderSettingsSubpage(const SystemSnapshot& snap, const RetroLi
   int mx = (width_ - mw) / 2;
 
   std::string hdr_title;
-  if (ui.settings_view == SettingsView::Streaming) hdr_title = "Streaming";
+  if (ui.settings_view == SettingsView::Server) hdr_title = "Server & Account";
+  else if (ui.settings_view == SettingsView::Streaming) hdr_title = "Streaming";
   else if (ui.settings_view == SettingsView::DisplayAudio) hdr_title = "Display & Audio";
   else if (ui.settings_view == SettingsView::RetroLib) hdr_title = "Retro Library";
   else if (ui.settings_view == SettingsView::System) hdr_title = "System";
@@ -3199,7 +3448,46 @@ void UiRenderer::RenderSettingsSubpage(const SystemSnapshot& snap, const RetroLi
     }
   };
 
-  if (ui.settings_view == SettingsView::Streaming) {
+  if (ui.settings_view == SettingsView::Server) {
+    bool enrolled = IsDeviceEnrolled(cfg);
+    std::string srv_url = EffectiveServerUrl(cfg);
+    if (!enrolled) {
+      draw_row(0, "Connect to Server (Enroll)", snap.wifi.connected ? "Enter URL" : "Connect Wi-Fi First",
+               snap.wifi.connected ? kGoldSoft : kTextDim);
+      int note_y = y + (rh + gap) + 14;
+      DrawWrappedText(font_body_,
+                      "Enter your KK Game Server URL (e.g. https://play.example.com) to enroll "
+                      "this console with a one-time code and QR code. No manual config or keys needed.",
+                      mx + 8, note_y, mw - 16, 22, 4, kTextSecondary);
+      if (!ui.server_status_banner.empty()) {
+        DrawText(font_small_, ui.server_status_banner, mx + 8, note_y + 92, kGoldSoft, 255, mw - 16);
+      }
+    } else {
+      int r = 0;
+      draw_row(r++, snap.host.token_revoked ? "Re-Enroll This Console" : "Re-Enroll / Change Server",
+               snap.host.token_revoked ? "Token Revoked" : "Enter URL",
+               snap.host.token_revoked ? kRed : kGoldSoft);
+      if (cfg.scope_streaming && !snap.host.streaming_forbidden && !cfg.servers.empty()) {
+        draw_row(r++, "Auto-Pair Streaming Hosts",
+                 std::to_string(cfg.servers.size()) + (cfg.servers.size() == 1 ? " host" : " hosts"),
+                 kSkySoft);
+      }
+      draw_row(r++, "Leave Server", "Revoke & Sign Out", kRed);
+
+      int info_y = y + r * (rh + gap) + 10;
+      std::string scopes_s = (cfg.scope_retro && cfg.scope_streaming && !snap.host.streaming_forbidden)
+                                 ? "Retro Store + Streaming"
+                                 : (cfg.scope_retro ? "Retro Store Only" : "PC Streaming");
+      std::string line1 = (cfg.enrolled_device_name.empty() ? ShortDeviceTag(device) : cfg.enrolled_device_name) +
+                          "  •  " + srv_url + "  •  " + scopes_s;
+      if (info_y + 20 <= bot_y) {
+        DrawText(font_small_, line1, mx + 8, info_y, kTextDim, 255, mw - 16);
+      }
+      if (!ui.server_status_banner.empty() && info_y + 44 <= bot_y) {
+        DrawText(font_small_, ui.server_status_banner, mx + 8, info_y + 24, kGoldSoft, 255, mw - 16);
+      }
+    }
+  } else if (ui.settings_view == SettingsView::Streaming) {
     std::string mode_val = "<  " + StreamingTabModeLabel(cfg.streaming_tab_mode) + "  >";
     draw_row(0, "Streaming Tab", mode_val, kGoldSoft);
 
@@ -3681,8 +3969,57 @@ void UiRenderer::RenderModal(const SystemSnapshot& snap, const RetroLibrary& ret
     RenderStoreSearchModal(ui);
     return;
   }
+  if (ui.modal == ModalType::EnrollUrl) {
+    RenderEnrollUrlModal(ui);
+    return;
+  }
+  if (ui.modal == ModalType::EnrollCode) {
+    RenderEnrollCodeModal(ui);
+    return;
+  }
 
   bool wide = (mode_ == LayoutMode::Wide16x9);
+
+  if (ui.modal == ModalType::LeaveServerConfirm) {
+    int mw = std::min(width_ - 56, 520);
+    int mh = 250;
+    int mx = (width_ - mw) / 2;
+    int my = (height_ - (wide ? 46 : 44) - mh) / 2;
+
+    gfx_.DrawGlowBox(mx, my, mw, mh, 16.0f, 14, kRed, 60);
+    gfx_.DrawRoundedBox(mx, my, mw, mh, 16.0f, kBgModal, 255, 2.0f, kRed, 255);
+
+    int pw = MeasureTextWidth(font_badge_, "LEAVE SERVER") + 24;
+    gfx_.DrawRoundedBox(width_ / 2 - pw / 2, my + 22, pw, 24, 12.0f, kRedPillBg, 255, 1.2f, kRed, 255);
+    DrawText(font_badge_, "LEAVE SERVER", width_ / 2, my + 22 + (24 - TTF_FontHeight(font_badge_)) / 2,
+             kRed, 255, 0, true);
+
+    DrawText(font_title_, "Disconnect From Server?", width_ / 2, my + 60,
+             kTextWhite, 255, mw - 40, true);
+    DrawWrappedText(font_body_,
+                    "Revokes this handheld's access token on the server and clears online server "
+                    "settings. Your local Retro games and save files will stay completely untouched.",
+                    mx + 32, my + 98, mw - 64, 23, 3, kTextSecondary, 255, true);
+
+    int bw = (mw - 76) / 2;
+    int bh = 42;
+    int by = my + mh - 62;
+    bool f0 = (ui.modal_focus == 0);
+    bool f1 = (ui.modal_focus == 1);
+
+    gfx_.DrawRoundedBox(mx + 28, by, bw, bh, 10.0f, f0 ? kGold : kBgSurface, 255,
+                        f0 ? 0.0f : 1.3f, kBorderMuted, 220);
+    DrawText(font_bold_, "Cancel", mx + 28 + bw / 2, by + (bh - TTF_FontHeight(font_bold_)) / 2,
+             f0 ? kTextDark : kTextWhite, 255, bw - 12, true);
+
+    int dx = mx + 28 + bw + 20;
+    if (f1) gfx_.DrawGlowBox(dx, by, bw, bh, 10.0f, 6, kRed, 75);
+    gfx_.DrawRoundedBox(dx, by, bw, bh, 10.0f, f1 ? kRed : kBgSurface, 255,
+                        f1 ? 0.0f : 1.3f, kRed, 220);
+    DrawText(font_bold_, "Leave Server", dx + bw / 2, by + (bh - TTF_FontHeight(font_bold_)) / 2,
+             kTextWhite, 255, bw - 12, true);
+    return;
+  }
 
   if (ui.modal == ModalType::RetroDeleteConfirm) {
     int mw = std::min(width_ - 56, 520);

@@ -305,7 +305,9 @@ bool ShouldSkipSystemId(const std::string& id) {
   return kSkip.count(id) > 0;
 }
 
-std::string CanonicalHardwareAlias(const std::string& id) {
+// Purely visual hardware backdrop/logo fallback for unrendered sub-platforms.
+// NEVER used for system identity matching or es_systems.cfg lookup!
+std::string HardwareArtFallbackAlias(const std::string& id) {
   static const std::unordered_map<std::string, std::string> kAlias = {
       {"__recent__", "recent"},
       {"__favorites__", "favorites"},
@@ -323,7 +325,6 @@ std::string CanonicalHardwareAlias(const std::string& id) {
       {"tg16", "pcengine"},
       {"tg16cd", "pcenginecd"},
       {"megacd", "segacd"},
-      {"pspminis", "psp"},
       {"wiiware", "wii"},
       {"fbn", "fbneo"},
       {"arcade", "fbneo"},
@@ -332,6 +333,7 @@ std::string CanonicalHardwareAlias(const std::string& id) {
       {"pc-9800", "pc98"},
       {"supergrafx", "sgfx"},
       {"tic80", "tic-80"},
+      {"neocd", "neogeocd"},
       {"coleco", "colecovision"},
       {"odyssey", "odyssey2"},
       {"ndsiware", "nds"},
@@ -340,8 +342,30 @@ std::string CanonicalHardwareAlias(const std::string& id) {
   return (it != kAlias.end()) ? it->second : id;
 }
 
+// Strict 1-to-1 Store <-> ROCKNIX system ID synonyms (same platform, different naming convention).
+// Distinct platforms (e.g. psp vs pspminis, fbneo vs arcade, snes vs snesmsu1) MUST NOT be merged.
+std::string CanonicalSystemSynonym(const std::string& id) {
+  static const std::unordered_map<std::string, std::string> kSyn = {
+      {"fbn", "fbneo"},
+      {"pc-9800", "pc98"},
+      {"pc-8800", "pc88"},
+      {"tic80", "tic-80"},
+      {"neogeocd", "neocd"},
+      {"coleco", "colecovision"},
+      {"odyssey", "odyssey2"},
+      {"sgfx", "supergrafx"},
+      {"dos", "pc"},
+      {"genesis", "megadrive"},
+      {"megacd", "segacd"},
+      {"tg16", "pcengine"},
+      {"tg16cd", "pcenginecd"},
+  };
+  auto it = kSyn.find(id);
+  return (it != kSyn.end()) ? it->second : id;
+}
+
 std::string ResolveSystemArtPath(const std::string& id, const std::string& theme_id) {
-  std::string alias = CanonicalHardwareAlias(id);
+  std::string alias = HardwareArtFallbackAlias(id);
   std::vector<std::string> names = {id, alias};
   if (!theme_id.empty()) names.push_back(theme_id);
 
@@ -417,7 +441,7 @@ std::string ResolveSystemLogoSvg(const std::string& id, const std::string& theme
   std::vector<std::string> cands;
   if (!theme_id.empty()) cands.push_back(theme_id);
   cands.push_back(id);
-  std::string alias = CanonicalHardwareAlias(id);
+  std::string alias = HardwareArtFallbackAlias(id);
   if (alias != id) cands.push_back(alias);
   // Known ROCKNIX es-theme-art-book-next SVG filenames that differ from Store/folder IDs
   static const std::unordered_map<std::string, std::string> kSvgAlias = {
@@ -1216,7 +1240,7 @@ const RetroLibrary::SystemSpec* RetroLibrary::FindSpec(const std::string& system
     auto s2 = specs_by_id_.find(tit->second);
     if (s2 != specs_by_id_.end()) return &s2->second;
   }
-  std::string al = CanonicalHardwareAlias(lid);
+  std::string al = CanonicalSystemSynonym(lid);
   if (al != lid) {
     auto s3 = specs_by_id_.find(al);
     if (s3 != specs_by_id_.end()) return &s3->second;
@@ -1250,8 +1274,9 @@ std::string RetroLibrary::ResolveRomFolder(const std::string& system_id) const {
 std::string RetroLibrary::ToStoreSystemId(const std::string& local_system_id) {
   std::string lid = ToLowerAscii(local_system_id);
   static const std::unordered_map<std::string, std::string> kLocalToStore = {
-      {"tic-80", "tic80"},
       {"fbn", "fbneo"},
+      {"pc-9800", "pc98"},
+      {"pc-8800", "pc88"},
       {"coleco", "colecovision"},
       {"odyssey", "odyssey2"},
       {"sgfx", "supergrafx"},
@@ -1267,7 +1292,7 @@ bool RetroLibrary::SystemIdsMatch(const std::string& a, const std::string& b) {
   std::string lb = ToLowerAscii(b);
   if (la == lb) return true;
   if (ToStoreSystemId(la) == ToStoreSystemId(lb)) return true;
-  return CanonicalHardwareAlias(la) == CanonicalHardwareAlias(lb);
+  return CanonicalSystemSynonym(la) == CanonicalSystemSynonym(lb);
 }
 
 std::vector<RetroSystem> RetroLibrary::DisplaySystemsWithDownloads(

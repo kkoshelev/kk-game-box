@@ -31,7 +31,8 @@ enum class StreamingIssue {
   None = 0,
   NoWifi,
   NoServers,
-  Unauthorized,    // Companion API 401/403 or missing token
+  Unauthorized,    // Companion API 401 UNAUTHENTICATED or missing token
+  StreamingDisabledByScope,  // 403 PERMISSION_DENIED or scope_streaming == false
   NotPaired,       // Server reachable, but missing/rejected Moonlight client certificate
   HostSleeping,    // Host is sleeping & can be woken
   HostWaking,      // Host is currently booting/waking
@@ -50,6 +51,9 @@ enum class ModalType {
   CancelAllDownloadsConfirm,
   StoreSearch,
   AdvancedModeConfirm,
+  EnrollUrl,
+  EnrollCode,
+  LeaveServerConfirm,
   ErrorNotice,
 };
 
@@ -93,15 +97,22 @@ struct ServerConfig {
 
 struct ServerRuntimeState {
   std::string id;
+  std::string state;  // AIP enum: OFFLINE|WAKING|BOOTING|READY|BUSY|PAUSED|SHUTTING_DOWN|UNAVAILABLE
   bool running = false;
   bool ready = false;
   bool busy = false;
   int active_sessions = 0;
   bool paused_app = false;
   int paused_secs = 0;
+  int pause_timeout_secs = 300;
+  int wake_elapsed_secs = 0;
   std::string active_app_name;
-  std::string current_game_id;  // from /serverinfo <currentgame>
+  std::string current_game_id;  // from runningApp.appId or /serverinfo <currentgame>
   bool reachable = false;
+  bool can_wake = true;
+  bool can_close_app = false;
+  bool paired_locally = true;
+  bool auto_pairing = false;
 };
 
 struct GameEntry {
@@ -110,8 +121,10 @@ struct GameEntry {
   std::string app_id;        // host numeric ID as string
   std::string title;
   std::string cover_path;    // cached PNG/JPG path on disk
+  std::string cover_uri;     // optional server-side cover URI (/api/streaming/servers/.../cover)
   uint32_t accent_rgb = 0x22D3EE;
   bool is_hdr_supported = false;
+  bool cached_from_server = false;
 };
 
 struct HostWakeState {
@@ -125,7 +138,52 @@ struct HostWakeState {
   long http_code = 0;
   bool token_missing = false;
   bool auth_failed = false;
+  bool token_revoked = false;
+  bool streaming_forbidden = false;
+  std::string aip_error_status;
+  std::string aip_error_message;
   std::string last_error;
+};
+
+struct EnrollmentStartResult {
+  bool ok = false;
+  long http_code = 0;
+  std::string device_code;
+  std::string user_code;
+  std::string verification_uri;
+  std::string verification_uri_complete;
+  int expires_in = 600;
+  int interval = 5;
+  std::string error_status;
+  std::string error_message;
+};
+
+struct EnrollmentProvisioning {
+  std::string device_name;
+  std::string device_token;
+  std::string server_url;
+  std::string app_title;
+  std::string host_label;
+  std::string icon_url;
+  bool scope_retro = true;
+  bool scope_streaming = false;
+  std::vector<std::string> allowed_servers;
+  int tier_override = 0;
+  bool retro_store_enabled = true;
+  std::string retro_api_base;
+  std::string streaming_tab_mode;
+  std::string wake_api_base;
+  std::vector<ServerConfig> servers;
+};
+
+struct EnrollmentPollResult {
+  bool ok = false;
+  long http_code = 0;
+  std::string status;  // "pending" | "slow_down" | "denied" | "expired" | "approved" | "error"
+  bool has_provisioning = false;
+  EnrollmentProvisioning provisioning;
+  std::string error_status;
+  std::string error_message;
 };
 
 struct WifiStatus {
@@ -310,6 +368,11 @@ struct AppConfig {
   std::string retro_command = "/usr/bin/emulationstation --log-path /var/log --no-splash";
   std::string retro_es_systems_cfg = "/usr/config/emulationstation/es_systems.cfg";
   std::vector<std::string> retro_roms_dirs = {"/storage/roms", "/storage/games-internal/roms"};
+  std::string server_url;            // Enrolled kk-game-server base URL (e.g. https://play.example.com)
+  std::string enrolled_device_name;  // Enrolled device name returned by server
+  int tier_override = 0;             // Optional server-assigned hardware tier override (0 = auto)
+  bool scope_retro = true;           // Device scope: Retro Game Store access
+  bool scope_streaming = true;       // Device scope: PC Streaming access
   std::string wake_api_base;  // empty = Direct Mode (no companion API); set URL to enable Companion API
   std::string wake_token;
   std::string retro_api_base;  // optional override for /api/retro/*; empty inherits wake_api_base
@@ -393,23 +456,44 @@ inline StreamingTabMode StreamingTabModeFromString(const std::string& s) {
   return StreamingTabMode::Auto;
 }
 
-inline bool IsStreamingTabVisible(const AppConfig& cfg, const SystemSnapshot& snap) {
-  if (cfg.streaming_tab_mode == StreamingTabMode::AlwaysShow) return true;
-  if (cfg.streaming_tab_mode == StreamingTabMode::AlwaysHide) return false;
-  // Auto: show Streaming only when Wi-Fi is connected AND at least one server is configured
-  return snap.wifi.connected && !cfg.servers.empty();
+inline std::string EffectiveServerUrl(const AppConfig& cfg) {
+  if (!cfg.server_url.empty()) return cfg.server_url;
+  if (!cfg.wake_api_base.empty()) return cfg.wake_api_base;
+  return cfg.retro_api_base;
 }
 
 inline std::string EffectiveRetroApiBase(const AppConfig& cfg) {
-  return !cfg.retro_api_base.empty() ? cfg.retro_api_base : cfg.wake_api_base;
+  if (!cfg.retro_api_base.empty()) return cfg.retro_api_base;
+  if (!cfg.wake_api_base.empty()) return cfg.wake_api_base;
+  return cfg.server_url;
 }
 
 inline std::string EffectiveRetroToken(const AppConfig& cfg) {
   return !cfg.retro_token.empty() ? cfg.retro_token : cfg.wake_token;
 }
 
+inline int EffectiveHardwareTier(const AppConfig& cfg, const DeviceProfile& dev) {
+  if (cfg.tier_override >= 1 && cfg.tier_override <= 3) return cfg.tier_override;
+  return std::clamp(dev.hardware_tier, 1, 3);
+}
+
+inline bool IsDeviceEnrolled(const AppConfig& cfg) {
+  return !EffectiveServerUrl(cfg).empty() && !EffectiveRetroToken(cfg).empty();
+}
+
+inline bool IsStreamingTabVisible(const AppConfig& cfg, const SystemSnapshot& snap) {
+  if (cfg.streaming_tab_mode == StreamingTabMode::AlwaysHide) return false;
+  if (!cfg.scope_streaming || snap.host.streaming_forbidden) {
+    return cfg.streaming_tab_mode == StreamingTabMode::AlwaysShow;
+  }
+  if (cfg.streaming_tab_mode == StreamingTabMode::AlwaysShow) return true;
+  // Auto: show Streaming only when Wi-Fi is connected AND at least one server is configured
+  return snap.wifi.connected && !cfg.servers.empty();
+}
+
 inline bool IsRetroStoreAvailable(const AppConfig& cfg, const SystemSnapshot& snap) {
-  return cfg.retro_store_enabled && !EffectiveRetroApiBase(cfg).empty() && snap.wifi.connected;
+  return cfg.retro_store_enabled && cfg.scope_retro && !EffectiveRetroApiBase(cfg).empty() &&
+         snap.wifi.connected;
 }
 
 inline std::vector<Tab> VisibleTabs(const AppConfig& cfg, const SystemSnapshot& snap,
@@ -425,10 +509,13 @@ inline std::vector<Tab> VisibleTabs(const AppConfig& cfg, const SystemSnapshot& 
 
 inline StreamingIssue ResolveStreamingIssue(const AppConfig& cfg, const SystemSnapshot& snap) {
   if (!snap.wifi.connected) return StreamingIssue::NoWifi;
+  if (!cfg.scope_streaming || snap.host.streaming_forbidden) {
+    return StreamingIssue::StreamingDisabledByScope;
+  }
   if (cfg.servers.empty()) return StreamingIssue::NoServers;
   if (!cfg.wake_api_base.empty() &&
-      (snap.host.auth_failed || snap.host.token_missing ||
-       snap.host.http_code == 401 || snap.host.http_code == 403)) {
+      (snap.host.token_revoked || snap.host.auth_failed || snap.host.token_missing ||
+       snap.host.http_code == 401)) {
     return StreamingIssue::Unauthorized;
   }
   if (snap.host.state == "waking" || snap.host.state == "shutting_down") {

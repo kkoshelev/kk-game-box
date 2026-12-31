@@ -14,7 +14,8 @@ namespace kk {
 enum class StoreErrorKind {
   None = 0,
   Offline,
-  Unauthorized,
+  Unauthorized,  // 401 UNAUTHENTICATED (revoked or invalid Bearer token)
+  Forbidden,     // 403 PERMISSION_DENIED (device lacks Retro Store scope)
   NotFound,
   RateLimited,
   ServerError,
@@ -24,6 +25,7 @@ enum class StoreErrorKind {
 struct StoreError {
   StoreErrorKind kind = StoreErrorKind::None;
   long http_code = 0;
+  std::string aip_status;
   std::string message;
 };
 
