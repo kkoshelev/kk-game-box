@@ -448,6 +448,7 @@ bool RetroStoreClient::ParseGamesPageJson(const std::string& body, const std::st
         g.players = gj.value("players", "");
         g.boxart_uri = gj.value("boxartUri", "");
         g.has_video = gj.value("hasVideo", false);
+        g.is_directory = gj.value("isDirectory", false);
         g.detail_loaded = false;
         if (!g.game_id.empty() && !g.title.empty()) {
           page.games.push_back(std::move(g));
@@ -482,6 +483,8 @@ bool RetroStoreClient::ParseGameDetailJson(const std::string& body, const std::s
     g.video_uri = gj.value("videoUri", "");
     g.download_uri = gj.value("downloadUri", "");
     g.has_video = gj.value("hasVideo", !g.video_uri.empty());
+    g.is_directory = gj.value("isDirectory", false);
+    g.archive_format = gj.value("archiveFormat", "");
     g.detail_loaded = true;
 
     if (gj.contains("files") && gj["files"].is_array()) {

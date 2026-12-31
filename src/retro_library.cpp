@@ -1,5 +1,6 @@
 #include "retro_library.h"
 #include "config.h"
+#include "retro_runner.h"
 
 #include <algorithm>
 #include <cctype>
@@ -305,6 +306,15 @@ bool ShouldSkipSystemId(const std::string& id) {
   return kSkip.count(id) > 0;
 }
 
+bool IsDirectoryGameSystem(const std::string& id) {
+  return id == "scummvm";
+}
+
+bool IsIgnoredGameSubdir(const std::string& low_name) {
+  return low_name == "images" || low_name == "videos" || low_name == "media" ||
+         low_name == "manuals" || low_name == ".discs";
+}
+
 // Purely visual hardware backdrop/logo fallback for unrendered sub-platforms.
 // NEVER used for system identity matching or es_systems.cfg lookup!
 std::string HardwareArtFallbackAlias(const std::string& id) {
@@ -517,7 +527,14 @@ void RetroLibrary::ParseEsSystemsCfg(const std::string& path,
     if (spec.id.empty() || ShouldSkipSystemId(spec.id)) continue;
     std::string raw_path = ExtractXmlTag(block, "path");
     while (!raw_path.empty() && raw_path.back() == '/') raw_path.pop_back();
-    spec.rom_folder = raw_path.empty() ? spec.id : ToLowerAscii(fs::path(raw_path).filename().string());
+    // Only derive rom_folder from <path> when it lives under a standard ROM root (e.g.
+    // /storage/roms/coleco -> "coleco"); systems whose es_systems.cfg <path> points to a config
+    // stub dir (e.g. /storage/.config/scummvm/games) store game folders under <rom_root>/<id>.
+    if (raw_path.find("/roms/") != std::string::npos) {
+      spec.rom_folder = ToLowerAscii(fs::path(raw_path).filename().string());
+    } else {
+      spec.rom_folder = spec.id;
+    }
     if (spec.rom_folder.empty()) spec.rom_folder = spec.id;
     spec.theme_id = ToLowerAscii(ExtractXmlTag(block, "theme"));
     if (spec.theme_id.empty()) spec.theme_id = spec.id;
@@ -1027,11 +1044,17 @@ void RetroLibrary::Load(const std::vector<std::string>& rom_roots,
       std::unordered_map<std::string, GamelistMeta> meta_map;
       ParseGamelistXml(entry.path(), &meta_map);
 
-      // Scan top-level files (and 1-level subdirectories for multi-disc cue/chd)
+      // Scan top-level ROM files (or top-level game directories for directory-based systems like ScummVM)
       std::vector<fs::path> rom_files;
+      bool dir_mode = IsDirectoryGameSystem(id);
       for (const auto& f : fs::directory_iterator(entry.path(), ec)) {
         std::string fn = f.path().filename().string();
         if (fn.empty() || fn[0] == '.') continue;
+        if (dir_mode && f.is_directory(ec)) {
+          if (IsIgnoredGameSubdir(ToLowerAscii(fn))) continue;
+          rom_files.push_back(f.path());
+          continue;
+        }
         if (f.is_regular_file(ec)) {
           if (fn == "gamelist.xml" || fn == "systeminfo.txt" || fn == "miyoogamelist.xml") continue;
           std::string ext = ToLowerAscii(f.path().extension().string());
@@ -1058,30 +1081,48 @@ void RetroLibrary::Load(const std::vector<std::string>& rom_roots,
         std::string rp = rf.lexically_normal().string();
         if (!seen_rom_paths.insert(PathInodeKey(rf)).second) continue;
 
+        bool is_dir_game = fs::is_directory(rf, ec);
+        uint64_t fsz = 0;
+        if (is_dir_game) {
+          size_t file_cnt = 0;
+          for (const auto& sub : fs::recursive_directory_iterator(rf, ec)) {
+            if (sub.is_regular_file(ec)) {
+              fsz += sub.file_size(ec);
+              ++file_cnt;
+            }
+          }
+          if (file_cnt == 0) continue;
+        } else {
+          fsz = fs::file_size(rf, ec);
+          if (ToLowerAscii(rf.extension().string()) == ".m3u") {
+            std::ifstream mf(rf);
+            std::string line;
+            while (std::getline(mf, line)) {
+              line = Trim(line);
+              if (line.empty() || line[0] == '#') continue;
+              fs::path dp = rf.parent_path() / line;
+              if (fs::exists(dp, ec) && fs::is_regular_file(dp, ec)) {
+                fsz += fs::file_size(dp, ec);
+              }
+            }
+          }
+        }
+
         RetroGame g;
         g.rom_path = rp;
         g.system_id = spec.id;
         g.system_name = spec.name;
         std::string fn = rf.filename().string();
-        uint64_t fsz = fs::file_size(rf, ec);
-        if (ToLowerAscii(rf.extension().string()) == ".m3u") {
-          std::ifstream mf(rf);
-          std::string line;
-          while (std::getline(mf, line)) {
-            line = Trim(line);
-            if (line.empty() || line[0] == '#') continue;
-            fs::path dp = rf.parent_path() / line;
-            if (fs::exists(dp, ec) && fs::is_regular_file(dp, ec)) {
-              fsz += fs::file_size(dp, ec);
-            }
-          }
-        }
+        std::string fallback_stem =
+            (is_dir_game && ToLowerAscii(rf.extension().string()) != ".scummvm")
+                ? fn
+                : rf.stem().string();
         g.size_bytes = fsz;
 
         auto mit = meta_map.find(fn);
         if (mit != meta_map.end()) {
           const auto& m = mit->second;
-          g.title = !m.name.empty() ? m.name : CleanRomFilename(rf.stem().string());
+          g.title = !m.name.empty() ? m.name : CleanRomFilename(fallback_stem);
           g.image_path = ResolveRelativeMedia(entry.path(), m.image);
           if (g.image_path.empty()) {
             g.image_path = ResolveRelativeMedia(entry.path(), m.thumbnail);
@@ -1092,7 +1133,7 @@ void RetroLibrary::Load(const std::vector<std::string>& rom_roots,
           g.genre = m.genre;
           g.players = m.players;
         } else {
-          g.title = CleanRomFilename(rf.stem().string());
+          g.title = CleanRomFilename(fallback_stem);
         }
         sys.games.push_back(std::move(g));
       }
@@ -1555,10 +1596,26 @@ bool RetroLibrary::DeleteLocalGame(const std::string& rom_path, std::string* out
     }
 
     if (fs::exists(rp, ec)) {
-      fs::remove(rp, ec);
-      if (ec) {
-        if (out_err) *out_err = "Could not delete ROM file: " + ec.message();
-        return false;
+      if (fs::is_directory(rp, ec)) {
+        std::string fn_low = ToLowerAscii(rp.filename().string());
+        if (fn_low.empty() || IsIgnoredGameSubdir(fn_low) || fn_low == "bios") {
+          if (out_err) *out_err = "Refusing to delete system media or BIOS folder";
+          return false;
+        }
+        if (ToLowerAscii(sys_dir.filename().string()) == "scummvm") {
+          RetroRunner::RemoveScummVmRegistration(rp.string());
+        }
+        fs::remove_all(rp, ec);
+        if (ec) {
+          if (out_err) *out_err = "Could not delete game folder: " + ec.message();
+          return false;
+        }
+      } else {
+        fs::remove(rp, ec);
+        if (ec) {
+          if (out_err) *out_err = "Could not delete ROM file: " + ec.message();
+          return false;
+        }
       }
     }
 
@@ -1571,10 +1628,22 @@ bool RetroLibrary::DeleteLocalGame(const std::string& rom_path, std::string* out
         ss << in.rdbuf();
         std::string xml = ss.str();
         std::string fname = rp.filename().string();
-        std::string needle1 = "<path>./" + fname + "</path>";
-        std::string needle2 = "<path>" + fname + "</path>";
-        auto pos = xml.find(needle1);
-        if (pos == std::string::npos) pos = xml.find(needle2);
+        std::string fname_xml;
+        fname_xml.reserve(fname.size() + 8);
+        for (char c : fname) {
+          switch (c) {
+            case '&': fname_xml += "&amp;"; break;
+            case '<': fname_xml += "&lt;"; break;
+            case '>': fname_xml += "&gt;"; break;
+            case '"': fname_xml += "&quot;"; break;
+            case '\'': fname_xml += "&apos;"; break;
+            default: fname_xml.push_back(c); break;
+          }
+        }
+        auto pos = xml.find("<path>./" + fname + "</path>");
+        if (pos == std::string::npos) pos = xml.find("<path>" + fname + "</path>");
+        if (pos == std::string::npos) pos = xml.find("<path>./" + fname_xml + "</path>");
+        if (pos == std::string::npos) pos = xml.find("<path>" + fname_xml + "</path>");
         if (pos != std::string::npos) {
           auto g1 = xml.rfind("<game", pos);
           auto g2 = xml.find("</game>", pos);

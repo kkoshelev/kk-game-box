@@ -1,13 +1,19 @@
 #include "download_manager.h"
 #include "config.h"
+#include "retro_runner.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <curl/curl.h>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 
@@ -53,6 +59,143 @@ std::string ExtractExtLower(const std::string& path, const std::string& fallback
   std::transform(e.begin(), e.end(), e.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return e;
+}
+
+uint16_t ReadLe16(const uint8_t* p) {
+  return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+}
+
+uint32_t ReadLe32(const uint8_t* p) {
+  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+         (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+// Validates every entry in a ZIP archive's Central Directory against path traversal and symlinks
+// before extracting with `unzip`.
+bool ValidateZipEntriesSafe(const fs::path& zip_path, std::string* out_err) {
+  std::ifstream in(zip_path, std::ios::binary | std::ios::ate);
+  if (!in) {
+    if (out_err) *out_err = "Could not open downloaded archive";
+    return false;
+  }
+  std::streamoff fsize = in.tellg();
+  if (fsize < 22) {
+    if (out_err) *out_err = "Downloaded archive is truncated or corrupt";
+    return false;
+  }
+
+  // Locate End of Central Directory (PK\x05\x06) within the trailing 64 KiB + 22 bytes
+  std::streamoff search_len = std::min<std::streamoff>(fsize, 65557);
+  std::vector<uint8_t> tail(static_cast<size_t>(search_len));
+  in.seekg(fsize - search_len, std::ios::beg);
+  in.read(reinterpret_cast<char*>(tail.data()), search_len);
+  if (!in) {
+    if (out_err) *out_err = "Failed reading archive footer";
+    return false;
+  }
+
+  std::streamoff eocd_rel = -1;
+  for (std::streamoff pos = search_len - 22; pos >= 0; --pos) {
+    if (tail[static_cast<size_t>(pos)] == 0x50 &&
+        tail[static_cast<size_t>(pos + 1)] == 0x4B &&
+        tail[static_cast<size_t>(pos + 2)] == 0x05 &&
+        tail[static_cast<size_t>(pos + 3)] == 0x06) {
+      eocd_rel = pos;
+      break;
+    }
+  }
+  if (eocd_rel < 0) {
+    if (out_err) *out_err = "Invalid ZIP archive (missing EOCD)";
+    return false;
+  }
+
+  const uint8_t* ep = tail.data() + eocd_rel;
+  uint16_t entry_count = ReadLe16(ep + 10);
+  uint32_t cd_size = ReadLe32(ep + 12);
+  uint32_t cd_offset = ReadLe32(ep + 16);
+  if (entry_count == 0 || static_cast<std::streamoff>(cd_offset) + cd_size > fsize) {
+    if (out_err) *out_err = "Invalid ZIP central directory";
+    return false;
+  }
+
+  std::vector<uint8_t> cd(cd_size);
+  in.seekg(static_cast<std::streamoff>(cd_offset), std::ios::beg);
+  in.read(reinterpret_cast<char*>(cd.data()), static_cast<std::streamsize>(cd_size));
+  if (!in) {
+    if (out_err) *out_err = "Failed reading ZIP central directory";
+    return false;
+  }
+
+  size_t off = 0;
+  for (uint16_t i = 0; i < entry_count; ++i) {
+    if (off + 46 > cd.size()) {
+      if (out_err) *out_err = "Truncated ZIP central directory entry";
+      return false;
+    }
+    const uint8_t* p = cd.data() + off;
+    if (ReadLe32(p) != 0x02014B50u) {
+      if (out_err) *out_err = "Corrupt ZIP central directory header";
+      return false;
+    }
+    uint16_t name_len = ReadLe16(p + 28);
+    uint16_t extra_len = ReadLe16(p + 30);
+    uint16_t comment_len = ReadLe16(p + 32);
+    uint32_t ext_attr = ReadLe32(p + 38);
+    if (off + 46 + name_len + extra_len + comment_len > cd.size()) {
+      if (out_err) *out_err = "Truncated ZIP entry metadata";
+      return false;
+    }
+    std::string name(reinterpret_cast<const char*>(p + 46), name_len);
+    if (name.empty() || name.find('\0') != std::string::npos ||
+        name.find('\\') != std::string::npos || !IsSafeRelSubpath(name)) {
+      if (out_err) *out_err = "Blocked unsafe path inside ZIP archive";
+      return false;
+    }
+    // Reject Unix symlinks inside ZIP archives (S_IFLNK == 0120000)
+    uint32_t unix_mode = (ext_attr >> 16) & 0170000u;
+    if (unix_mode == 0120000u) {
+      if (out_err) *out_err = "Blocked symlink inside ZIP archive";
+      return false;
+    }
+    off += 46 + name_len + extra_len + comment_len;
+  }
+  return true;
+}
+
+bool ExtractZipToDir(const fs::path& zip_path, const fs::path& dest_dir, std::string* out_err) {
+  std::string zip_s = zip_path.string();
+  std::string dest_s = dest_dir.string();
+  char cmd[] = "unzip";
+  char flags[] = "-oq";
+  char dflag[] = "-d";
+  char* argv[] = {cmd, flags, zip_s.data(), dflag, dest_s.data(), nullptr};
+
+  pid_t pid = fork();
+  if (pid < 0) {
+    if (out_err) *out_err = "Failed to fork unzip";
+    return false;
+  }
+  if (pid == 0) {
+    int devnull = open("/dev/null", O_RDWR);
+    if (devnull >= 0) {
+      dup2(devnull, STDOUT_FILENO);
+      dup2(devnull, STDERR_FILENO);
+      close(devnull);
+    }
+    execvp(argv[0], argv);
+    _exit(127);
+  }
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno == EINTR) continue;
+    if (out_err) *out_err = "unzip waitpid failed";
+    return false;
+  }
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    if (out_err) *out_err = "Failed to extract game archive (unzip error)";
+    return false;
+  }
+  return true;
 }
 
 }  // namespace
@@ -206,6 +349,8 @@ bool DownloadManager::Enqueue(const StoreGame& game, const std::string& cached_a
     item.boxart_uri = game.boxart_uri;
     item.video_uri = game.video_uri;
     item.download_uri = game.download_uri;
+    item.is_directory = game.is_directory;
+    item.archive_format = game.archive_format;
     item.year = (game.release_year > 0) ? std::to_string(game.release_year) : "";
     item.genre = game.genre;
     item.players = game.players;
@@ -603,6 +748,8 @@ void DownloadManager::WorkerLoop() {
         cur.download_uri = detail.download_uri;
         cur.files = detail.files;
         cur.video_uri = detail.video_uri;
+        cur.is_directory = cur.is_directory || detail.is_directory;
+        if (cur.archive_format.empty()) cur.archive_format = detail.archive_format;
         if (cur.description.empty()) cur.description = detail.description;
         if (cur.total_bytes == 0) cur.total_bytes = detail.size_bytes;
         if (cur.filename.empty()) cur.filename = detail.filename;
@@ -612,6 +759,8 @@ void DownloadManager::WorkerLoop() {
             it.download_uri = cur.download_uri;
             it.files = cur.files;
             it.video_uri = cur.video_uri;
+            it.is_directory = cur.is_directory;
+            it.archive_format = cur.archive_format;
             it.description = cur.description;
             it.total_bytes = cur.total_bytes;
             it.filename = cur.filename;
@@ -628,7 +777,9 @@ void DownloadManager::WorkerLoop() {
     }
 
     std::string root_err;
-    std::string rom_root = SelectWritableRomRoot(cfg_copy, cur.total_bytes, &root_err);
+    // Directory bundles need ~2x free space transiently while extracting the downloaded .zip
+    uint64_t space_needed = cur.is_directory ? (cur.total_bytes * 2) : cur.total_bytes;
+    std::string rom_root = SelectWritableRomRoot(cfg_copy, space_needed, &root_err);
     if (rom_root.empty()) {
       std::lock_guard<std::mutex> lk(mu_);
       for (auto& it : items_) {
@@ -671,27 +822,86 @@ void DownloadManager::WorkerLoop() {
     bool cancelled = false;
     std::string err_msg;
 
-    for (const auto& part : parts) {
-      if (!IsSafeRelSubpath(part.filename)) {
+    if (cur.is_directory) {
+      if (!IsSafeRelSubpath(cur.filename) || cur.filename.find('/') != std::string::npos) {
         ok = false;
-        err_msg = "Invalid filename from server";
-        break;
-      }
-      fs::path final_p = fs::path(sys_dir) / part.filename;
-      fs::path part_p = final_p.parent_path() / ("." + final_p.filename().string() + ".part");
-      std::string url = (part.download_uri.rfind("http", 0) == 0)
-                            ? part.download_uri
-                            : (base_url + part.download_uri);
+        err_msg = "Invalid directory name from server";
+      } else {
+        std::string dl_uri = cur.download_uri.empty()
+                                 ? ("/api/retro/systems/" + RetroStoreClient::UrlEncode(cur.system_id) +
+                                    "/games/" + RetroStoreClient::UrlEncode(cur.game_id) + ":download")
+                                 : cur.download_uri;
+        std::string url = (dl_uri.rfind("http", 0) == 0) ? dl_uri : (base_url + dl_uri);
+        fs::path zip_part = fs::path(sys_dir) / ("." + cur.filename + ".zip.part");
+        if (!DownloadSingleFile(url, zip_part.string(), 0, cur.total_bytes, cur.id, &err_msg)) {
+          ok = false;
+          if (err_msg == "__PAUSED__") paused_mid = true;
+          else if (err_msg == "__CANCELLED__") cancelled = true;
+        } else {
+          fs::path stage_dir = fs::path(sys_dir) / ("." + cur.filename + ".stage");
+          fs::remove_all(stage_dir, ec);
+          fs::create_directories(stage_dir, ec);
 
-      if (!DownloadSingleFile(url, part_p.string(), done_base, cur.total_bytes, cur.id, &err_msg)) {
-        ok = false;
-        if (err_msg == "__PAUSED__") paused_mid = true;
-        else if (err_msg == "__CANCELLED__") cancelled = true;
-        break;
+          if (!ValidateZipEntriesSafe(zip_part, &err_msg) ||
+              !ExtractZipToDir(zip_part, stage_dir, &err_msg)) {
+            ok = false;
+          } else {
+            fs::path extracted = stage_dir / cur.filename;
+            fs::path src_dir = (fs::exists(extracted, ec) && fs::is_directory(extracted, ec))
+                                   ? extracted
+                                   : stage_dir;
+            fs::path final_dir = fs::path(sys_dir) / cur.filename;
+            if (fs::exists(final_dir, ec)) fs::remove_all(final_dir, ec);
+            fs::rename(src_dir, final_dir, ec);
+            if (ec) {
+              ok = false;
+              err_msg = "Failed to finalize extracted game folder";
+            } else {
+              // Compute true extracted size and register ScummVM target/stub automatically
+              uint64_t total_sz = 0;
+              for (const auto& entry : fs::recursive_directory_iterator(final_dir, ec)) {
+                if (entry.is_regular_file(ec)) total_sz += entry.file_size(ec);
+              }
+              done_base = (total_sz > 0) ? total_sz : cur.total_bytes;
+              if (cur.system_id == "scummvm") {
+                std::string reg_err;
+                if (!RetroRunner::EnsureScummVmStub(final_dir.string(), nullptr, &reg_err)) {
+                  std::fprintf(stderr, "[store] ScummVM post-install registration note: %s\n",
+                               reg_err.c_str());
+                }
+              }
+            }
+          }
+          fs::remove_all(stage_dir, ec);
+          fs::remove(zip_part, ec);
+        }
+        if (!ok && !paused_mid) {
+          fs::remove(zip_part, ec);
+        }
       }
-      staged_renames.emplace_back(part_p.string(), final_p.string());
-      uint64_t fsz = fs::file_size(part_p, ec);
-      done_base += (fsz > 0) ? fsz : part.size_bytes;
+    } else {
+      for (const auto& part : parts) {
+        if (!IsSafeRelSubpath(part.filename)) {
+          ok = false;
+          err_msg = "Invalid filename from server";
+          break;
+        }
+        fs::path final_p = fs::path(sys_dir) / part.filename;
+        fs::path part_p = final_p.parent_path() / ("." + final_p.filename().string() + ".part");
+        std::string url = (part.download_uri.rfind("http", 0) == 0)
+                              ? part.download_uri
+                              : (base_url + part.download_uri);
+
+        if (!DownloadSingleFile(url, part_p.string(), done_base, cur.total_bytes, cur.id, &err_msg)) {
+          ok = false;
+          if (err_msg == "__PAUSED__") paused_mid = true;
+          else if (err_msg == "__CANCELLED__") cancelled = true;
+          break;
+        }
+        staged_renames.emplace_back(part_p.string(), final_p.string());
+        uint64_t fsz = fs::file_size(part_p, ec);
+        done_base += (fsz > 0) ? fsz : part.size_bytes;
+      }
     }
 
     if (!ok) {

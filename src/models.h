@@ -257,6 +257,8 @@ struct StoreGame {
   std::string video_uri;
   std::string download_uri;
   bool has_video = false;
+  bool is_directory = false;
+  std::string archive_format;  // "zip" when is_directory == true
   bool detail_loaded = false;
   std::vector<StoreFilePart> files;
 };
@@ -281,6 +283,8 @@ struct DownloadItem {
   std::string boxart_uri;
   std::string video_uri;
   std::string download_uri;
+  bool is_directory = false;
+  std::string archive_format;
   std::string year;
   std::string genre;
   std::string players;
