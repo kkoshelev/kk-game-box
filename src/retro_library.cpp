@@ -347,6 +347,8 @@ std::string HardwareArtFallbackAlias(const std::string& id) {
       {"coleco", "colecovision"},
       {"odyssey", "odyssey2"},
       {"ndsiware", "nds"},
+      {"gc", "gamecube"},
+      {"lynx", "atarilynx"},
   };
   auto it = kAlias.find(id);
   return (it != kAlias.end()) ? it->second : id;
