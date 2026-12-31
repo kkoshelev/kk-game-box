@@ -371,9 +371,11 @@ std::string ResolveSystemArtPath(const std::string& id, const std::string& theme
 
   // Secondary hardware-family visual fallback (only used if bespoke <id>.jpg isn't present yet)
   static const std::unordered_map<std::string, std::string> kFamilyFallback = {
+      {"pspminis", "psp"},
       {"wonderswan", "wonderswancolor"},
       {"ngp", "ngpc"},
       {"neocd", "neogeo"},
+      {"neogeocd", "neogeo"},
       {"megadrive-japan", "megadrive"},
       {"n64dd", "n64"},
       {"satellaview", "sfc"},

@@ -127,9 +127,11 @@ fi
 [[ -x "${STRIPPED_BIN}" ]] || { echo "Error: stripped binary not found: ${STRIPPED_BIN}" >&2; exit 1; }
 
 REMOTE_DIR="$(dirname "$REMOTE_BIN")"
-echo "[dev-deploy] Deploying ${STRIPPED_BIN} -> ${HOST}:${REMOTE_BIN}..."
-ssh -o BatchMode=yes "$HOST" "mkdir -p '${REMOTE_DIR}' /storage/.config/system.d/essway.service.d"
+REMOTE_ASSETS="${REMOTE_DIR}/assets"
+echo "[dev-deploy] Deploying ${STRIPPED_BIN} + assets -> ${HOST}:${REMOTE_DIR}..."
+ssh -o BatchMode=yes "$HOST" "mkdir -p '${REMOTE_DIR}' '${REMOTE_ASSETS}' /storage/.config/system.d/essway.service.d"
 scp -q "${STRIPPED_BIN}" "${HOST}:${REMOTE_BIN}.new"
+tar -C "${REPO_ROOT}/assets" -cf - . | ssh -o BatchMode=yes "$HOST" "tar -C '${REMOTE_ASSETS}' -xf -"
 
 CACHE_CMD=""
 if [[ "$CLEAR_CACHE" -eq 1 ]]; then
@@ -140,7 +142,7 @@ ssh -o BatchMode=yes "$HOST" "
 set -e
 chmod 755 '${REMOTE_BIN}.new'
 mv -f '${REMOTE_BIN}.new' '${REMOTE_BIN}'
-printf '[Service]\nEnvironment=KK_GAME_BOX_BIN=%s\n' '${REMOTE_BIN}' > /storage/.config/system.d/essway.service.d/99-kk-bin.conf
+printf '[Service]\nEnvironment=KK_GAME_BOX_BIN=%s\nEnvironment=KK_GAME_BOX_ASSETS_DIR=%s\n' '${REMOTE_BIN}' '${REMOTE_ASSETS}' > /storage/.config/system.d/essway.service.d/99-kk-bin.conf
 ${CACHE_CMD}
 systemctl daemon-reload
 systemctl restart essway

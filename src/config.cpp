@@ -699,13 +699,14 @@ int CountLocalRetroRoms() {
 }
 
 std::string FindAssetPath(const std::string& rel_path) {
-  const std::vector<std::string> roots = {
-      "/usr/share/kk-game-box/assets",
-      "/storage/.config/kk-game-box/assets",
-      "./assets",
-      "../assets",
-      "/home/mav/dev/kk-game-box/assets",
-  };
+  std::vector<std::string> roots;
+  if (const char* env_dir = std::getenv("KK_GAME_BOX_ASSETS_DIR"); env_dir && env_dir[0] != '\0') {
+    roots.emplace_back(env_dir);
+  }
+  roots.push_back("/storage/.config/kk-game-box/assets");
+  roots.push_back("/usr/share/kk-game-box/assets");
+  roots.push_back("./assets");
+  roots.push_back("../assets");
   for (const auto& r : roots) {
     std::string full = r + "/" + rel_path;
     if (fs::exists(full)) return full;
