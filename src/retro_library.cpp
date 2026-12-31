@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
@@ -44,6 +45,45 @@ std::string Trim(const std::string& s) {
   size_t b = s.size();
   while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
   return s.substr(a, b - a);
+}
+
+std::string StripTrailingSlash(std::string p) {
+  while (p.size() > 1 && p.back() == '/') p.pop_back();
+  return p;
+}
+
+int RootOrderForPath(const std::string& rom_path, const std::vector<std::string>& roots,
+                     std::string* out_root_id) {
+  int best_idx = INT_MAX;
+  size_t best_len = 0;
+  for (size_t i = 0; i < roots.size(); ++i) {
+    const std::string& r = roots[i];
+    if (r.empty()) continue;
+    bool match = (rom_path == r) ||
+                 (rom_path.size() > r.size() &&
+                  rom_path.compare(0, r.size(), r) == 0 &&
+                  rom_path[r.size()] == '/');
+    if (match && r.size() > best_len) {
+      best_len = r.size();
+      best_idx = static_cast<int>(i);
+    }
+  }
+  if (best_idx != INT_MAX) {
+    if (out_root_id) *out_root_id = "r:" + std::to_string(best_idx);
+    return best_idx;
+  }
+  if (out_root_id) {
+    *out_root_id = "p:" + fs::path(rom_path).parent_path().parent_path().lexically_normal().string();
+  }
+  return INT_MAX;
+}
+
+// Strict filename/stem key (case-insensitive) for cross-root deduplication (e.g. TF2 vs TF1).
+std::string CrossRootDedupKey(const std::string& rom_path) {
+  fs::path p(rom_path);
+  std::string stem = ToLowerAscii(p.stem().string());
+  if (!stem.empty()) return stem;
+  return ToLowerAscii(p.filename().string());
 }
 
 std::string XmlUnescape(const std::string& in) {
@@ -701,30 +741,126 @@ void RetroLibrary::SaveIndexCache(const std::string& signature) const {
 }
 
 void RetroLibrary::RebuildDisplaySystems() {
-  // Apply favorite & recent metadata onto physical games
+  // Apply favorite & recent metadata onto physical games, then build deduplicated display systems.
   std::vector<RetroGame> recents;
   std::vector<RetroGame> favs;
+  std::vector<RetroSystem> dedup_systems;
+  duplicate_path_set_.clear();
+  dup_group_by_path_.clear();
   total_game_count_ = 0;
-
-  for (auto& sys : physical_systems_) {
-    if (sys.theme_id.empty()) sys.theme_id = sys.id;
-    sys.art_path = ResolveSystemArtPath(sys.id, sys.theme_id);
-    sys.logo_svg_path = ResolveSystemLogoSvg(sys.id, sys.theme_id);
-    for (auto& g : sys.games) {
-      g.favorite = (favorites_.count(g.rom_path) > 0);
-      auto rit = recent_epochs_.find(g.rom_path);
-      g.last_played_epoch = (rit != recent_epochs_.end()) ? rit->second : 0;
-      if (g.favorite) favs.push_back(g);
-      if (g.last_played_epoch > 0) recents.push_back(g);
-      ++total_game_count_;
-    }
-  }
 
   std::sort(physical_systems_.begin(), physical_systems_.end(),
             [](const RetroSystem& a, const RetroSystem& b) {
               return ToLowerAscii(a.name) < ToLowerAscii(b.name);
             });
   physical_system_count_ = static_cast<int>(physical_systems_.size());
+
+  dedup_systems.reserve(physical_systems_.size());
+  for (auto& sys : physical_systems_) {
+    if (sys.theme_id.empty()) sys.theme_id = sys.id;
+    sys.art_path = ResolveSystemArtPath(sys.id, sys.theme_id);
+    sys.logo_svg_path = ResolveSystemLogoSvg(sys.id, sys.theme_id);
+
+    for (auto& g : sys.games) {
+      g.favorite = (favorites_.count(g.rom_path) > 0);
+      auto rit = recent_epochs_.find(g.rom_path);
+      g.last_played_epoch = (rit != recent_epochs_.end()) ? rit->second : 0;
+      g.duplicate_paths.clear();
+    }
+
+    // Group games within this system by lowercase filename stem, collapsing ONLY across distinct
+    // ROM roots (e.g., TF2 vs TF1) while never hiding two files stored on the same card.
+    struct Cand {
+      size_t idx = 0;
+      int root_order = INT_MAX;
+      std::string root_id;
+      std::string filename_low;
+    };
+    std::unordered_map<std::string, std::vector<Cand>> buckets;
+    buckets.reserve(sys.games.size());
+    for (size_t i = 0; i < sys.games.size(); ++i) {
+      Cand c;
+      c.idx = i;
+      c.root_order = RootOrderForPath(sys.games[i].rom_path, rom_roots_, &c.root_id);
+      c.filename_low = ToLowerAscii(fs::path(sys.games[i].rom_path).filename().string());
+      buckets[CrossRootDedupKey(sys.games[i].rom_path)].push_back(std::move(c));
+    }
+
+    RetroSystem disp_sys = sys;
+    disp_sys.games.clear();
+    disp_sys.games.reserve(sys.games.size());
+
+    for (auto& kv : buckets) {
+      auto& vec = kv.second;
+      std::sort(vec.begin(), vec.end(), [&](const Cand& a, const Cand& b) {
+        if (a.root_order != b.root_order) return a.root_order < b.root_order;
+        if (a.root_id != b.root_id) return a.root_id < b.root_id;
+        if (a.filename_low != b.filename_low) return a.filename_low < b.filename_low;
+        return sys.games[a.idx].rom_path < sys.games[b.idx].rom_path;
+      });
+
+      const std::string primary_root_id = vec.front().root_id;
+      std::vector<RetroGame> winners;
+      std::vector<std::string> winner_fn_low;
+
+      for (const auto& c : vec) {
+        if (c.root_id == primary_root_id) {
+          winners.push_back(sys.games[c.idx]);
+          winner_fn_low.push_back(c.filename_low);
+        } else {
+          // Cross-root duplicate: fold into exact-filename match on primary root if present, else first.
+          size_t target_wi = 0;
+          for (size_t wi = 0; wi < winner_fn_low.size(); ++wi) {
+            if (winner_fn_low[wi] == c.filename_low) {
+              target_wi = wi;
+              break;
+            }
+          }
+          RetroGame& w = winners[target_wi];
+          const RetroGame& d = sys.games[c.idx];
+          if (w.title.empty() && !d.title.empty()) w.title = d.title;
+          if (w.image_path.empty() && !d.image_path.empty()) w.image_path = d.image_path;
+          if (w.video_path.empty() && !d.video_path.empty()) w.video_path = d.video_path;
+          if (w.desc.empty() && !d.desc.empty()) w.desc = d.desc;
+          if (w.year.empty() && !d.year.empty()) w.year = d.year;
+          if (w.genre.empty() && !d.genre.empty()) w.genre = d.genre;
+          if (w.players.empty() && !d.players.empty()) w.players = d.players;
+          w.favorite = w.favorite || d.favorite;
+          w.last_played_epoch = std::max(w.last_played_epoch, d.last_played_epoch);
+          w.duplicate_paths.push_back(d.rom_path);
+        }
+      }
+
+      for (auto& w : winners) {
+        if (!w.duplicate_paths.empty()) {
+          std::vector<std::string> group;
+          group.reserve(1 + w.duplicate_paths.size());
+          group.push_back(w.rom_path);
+          for (const auto& dp : w.duplicate_paths) group.push_back(dp);
+          for (const auto& p : group) {
+            duplicate_path_set_.insert(p);
+            dup_group_by_path_[p] = group;
+          }
+        }
+        disp_sys.games.push_back(std::move(w));
+      }
+    }
+
+    std::sort(disp_sys.games.begin(), disp_sys.games.end(), [](const RetroGame& a, const RetroGame& b) {
+      std::string ta = ToLowerAscii(a.title);
+      std::string tb = ToLowerAscii(b.title);
+      if (ta != tb) return ta < tb;
+      return a.rom_path < b.rom_path;
+    });
+
+    for (const auto& g : disp_sys.games) {
+      if (g.favorite) favs.push_back(g);
+      if (g.last_played_epoch > 0) recents.push_back(g);
+      ++total_game_count_;
+    }
+
+    dedup_systems.push_back(std::move(disp_sys));
+  }
 
   std::sort(recents.begin(), recents.end(), [](const RetroGame& a, const RetroGame& b) {
     return a.last_played_epoch > b.last_played_epoch;
@@ -762,8 +898,8 @@ void RetroLibrary::RebuildDisplaySystems() {
     fsys.games = std::move(favs);
     display_systems_.push_back(std::move(fsys));
   }
-  for (const auto& s : physical_systems_) {
-    display_systems_.push_back(s);
+  for (auto& s : dedup_systems) {
+    display_systems_.push_back(std::move(s));
   }
 }
 
@@ -805,6 +941,7 @@ void RetroLibrary::Load(const std::vector<std::string>& rom_roots,
   // single-SD roots (/storage/roms <-> /storage/games-internal/roms) are scanned once.
   std::vector<fs::path> unique_roots;
   std::unordered_set<std::string> seen_roots;
+  rom_roots_.clear();
   for (const auto& r : rom_roots) {
     std::error_code ec;
     if (!fs::exists(r, ec) || !fs::is_directory(r, ec)) continue;
@@ -812,6 +949,7 @@ void RetroLibrary::Load(const std::vector<std::string>& rom_roots,
     fs::path resolved = canon.empty() ? fs::path(r) : canon;
     if (seen_roots.insert(PathInodeKey(resolved)).second) {
       unique_roots.push_back(resolved);
+      rom_roots_.push_back(StripTrailingSlash(resolved.lexically_normal().string()));
     }
   }
 
@@ -1221,9 +1359,21 @@ bool RetroLibrary::LookupLaunchSpec(const std::string& system_id,
 
 bool RetroLibrary::ToggleFavorite(const std::string& rom_path) {
   if (rom_path.empty()) return false;
+  std::vector<std::string> group = {rom_path};
+  auto git = dup_group_by_path_.find(rom_path);
+  if (git != dup_group_by_path_.end()) group = git->second;
+
+  bool any_fav = false;
+  for (const auto& p : group) {
+    if (favorites_.count(p) > 0) {
+      any_fav = true;
+      break;
+    }
+  }
+
   bool now_fav = false;
-  if (favorites_.count(rom_path) > 0) {
-    favorites_.erase(rom_path);
+  if (any_fav) {
+    for (const auto& p : group) favorites_.erase(p);
     now_fav = false;
   } else {
     favorites_.insert(rom_path);
@@ -1261,6 +1411,16 @@ const RetroGame* RetroLibrary::FindLocalGame(const std::string& system_id,
                                              const std::string& filename) const {
   if (system_id.empty() || filename.empty()) return nullptr;
   std::string target_fn = ToLowerAscii(fs::path(filename).filename().string());
+  // Prefer deduplicated display_systems_ so Store launches match the primary (TF2) Retro copy.
+  for (const auto& sys : display_systems_) {
+    if (sys.is_virtual || !SystemIdsMatch(sys.id, system_id)) continue;
+    for (const auto& g : sys.games) {
+      if (ToLowerAscii(fs::path(g.rom_path).filename().string()) == target_fn) return &g;
+      for (const auto& dp : g.duplicate_paths) {
+        if (ToLowerAscii(fs::path(dp).filename().string()) == target_fn) return &g;
+      }
+    }
+  }
   for (const auto& sys : physical_systems_) {
     if (!SystemIdsMatch(sys.id, system_id)) continue;
     for (const auto& g : sys.games) {
@@ -1412,6 +1572,24 @@ bool RetroLibrary::DeleteLocalGame(const std::string& rom_path, std::string* out
     }
   }
 
+  // If this ROM has a surviving cross-root sibling copy, preserve Favorite & Last Played on it.
+  std::string surviving_sibling;
+  if (auto git = dup_group_by_path_.find(rom_path); git != dup_group_by_path_.end()) {
+    for (const auto& p : git->second) {
+      if (p != rom_path) {
+        surviving_sibling = p;
+        break;
+      }
+    }
+  }
+  if (!surviving_sibling.empty()) {
+    if (favorites_.count(rom_path) > 0) favorites_.insert(surviving_sibling);
+    if (auto rit = recent_epochs_.find(rom_path); rit != recent_epochs_.end()) {
+      auto& dst = recent_epochs_[surviving_sibling];
+      if (rit->second > dst) dst = rit->second;
+    }
+  }
+
   favorites_.erase(rom_path);
   recent_epochs_.erase(rom_path);
   for (auto& sys : physical_systems_) {
@@ -1431,7 +1609,6 @@ bool RetroLibrary::DeleteLocalGame(const std::string& rom_path, std::string* out
 
 std::vector<RetroGame> RetroLibrary::ListGamesBySizeDesc() const {
   std::vector<RetroGame> out;
-  out.reserve(static_cast<size_t>(std::max(0, total_game_count_)));
   for (const auto& sys : physical_systems_) {
     for (const auto& g : sys.games) {
       out.push_back(g);
@@ -1441,6 +1618,20 @@ std::vector<RetroGame> RetroLibrary::ListGamesBySizeDesc() const {
     if (a.size_bytes != b.size_bytes) return a.size_bytes > b.size_bytes;
     return ToLowerAscii(a.title) < ToLowerAscii(b.title);
   });
+  return out;
+}
+
+bool RetroLibrary::IsDuplicatePath(const std::string& rom_path) const {
+  return duplicate_path_set_.count(rom_path) > 0;
+}
+
+std::vector<std::string> RetroLibrary::DuplicateSiblingPaths(const std::string& rom_path) const {
+  std::vector<std::string> out;
+  auto it = dup_group_by_path_.find(rom_path);
+  if (it == dup_group_by_path_.end()) return out;
+  for (const auto& p : it->second) {
+    if (p != rom_path) out.push_back(p);
+  }
   return out;
 }
 

@@ -24,6 +24,8 @@ struct RetroGame {
   uint64_t size_bytes = 0;
   bool favorite = false;
   int64_t last_played_epoch = 0;
+  // Populated on deduplicated display entries when the same ROM also exists on another card/root.
+  std::vector<std::string> duplicate_paths;
 };
 
 struct RetroSystem {
@@ -98,6 +100,12 @@ class RetroLibrary {
   // Returns all local physical games sorted largest-first (for Settings -> Manage Storage).
   std::vector<RetroGame> ListGamesBySizeDesc() const;
 
+  // Returns true if this physical ROM path has a cross-root duplicate (e.g., on both TF2 and TF1).
+  bool IsDuplicatePath(const std::string& rom_path) const;
+
+  // Returns the other card/root copy path(s) for a duplicated ROM path (empty if unique).
+  std::vector<std::string> DuplicateSiblingPaths(const std::string& rom_path) const;
+
   // Shared asset lookup for both local Retro and Store system cards.
   static void ResolveSystemAssets(const std::string& id,
                                   std::string* out_art,
@@ -129,6 +137,7 @@ class RetroLibrary {
 
   std::string config_dir_;
   std::string cache_dir_;
+  std::vector<std::string> rom_roots_;
   bool demo_mode_ = false;
 
   std::unordered_map<std::string, SystemSpec> specs_by_id_;
@@ -136,6 +145,8 @@ class RetroLibrary {
   std::unordered_map<std::string, std::string> theme_to_spec_id_;
   std::vector<RetroSystem> physical_systems_;
   std::vector<RetroSystem> display_systems_;
+  std::unordered_set<std::string> duplicate_path_set_;
+  std::unordered_map<std::string, std::vector<std::string>> dup_group_by_path_;
   int physical_system_count_ = 0;
   int total_game_count_ = 0;
 

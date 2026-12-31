@@ -193,12 +193,12 @@ class UiRenderer {
                                VideoPreviewPlayer* video_preview, const AppConfig& cfg,
                                const UiState& ui);
   void RenderDownloadsTab(const DownloadSnapshot& downloads, const UiState& ui);
-  void RenderManageStoragePage(const AppConfig& cfg, const UiState& ui);
+  void RenderManageStoragePage(const RetroLibrary& retro, const AppConfig& cfg, const UiState& ui);
   void RenderStorageBar(int x, int y, int w, int h, const StorageInfo& st, bool force_low = false);
   void RenderStoreSearchModal(const UiState& ui);
   void RenderRetroFallbackArt(int x, int y, int w, int h, float r, const RetroGame& g);
   void RenderRetroInfoModal(const RetroLibrary& retro, const DownloadSnapshot& downloads,
-                            const UiState& ui);
+                            const AppConfig& cfg, const UiState& ui);
 
   void RenderSettingsTab(const SystemSnapshot& snap, const RetroLibrary& retro,
                          const DeviceProfile& device, const AppConfig& cfg, const UiState& ui);

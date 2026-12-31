@@ -2520,6 +2520,8 @@ void App::HandleAction(Action act, const SystemSnapshot& snap) {
       if (ui_.modal_focus == 1) {
         std::string err;
         std::string deleted_title = ui_.delete_target_game.title;
+        std::string card_tag = StorageCardTagForPath(ui_.delete_target_game.rom_path, cfg_);
+        bool had_dup = retro_.IsDuplicatePath(ui_.delete_target_game.rom_path);
         if (retro_.DeleteLocalGame(ui_.delete_target_game.rom_path, &err)) {
           ui_.storage = QueryStorageInfoForConfig(cfg_);
           ui_.storage_games = retro_.ListGamesBySizeDesc();
@@ -2537,7 +2539,13 @@ void App::HandleAction(Action act, const SystemSnapshot& snap) {
             if (ng == 0) ui_.retro_in_games = false;
             else ui_.retro_game_selected = std::clamp(ui_.retro_game_selected, 0, ng - 1);
           }
-          ui_.retro_status_banner = "Deleted " + deleted_title + " (saves kept)";
+          if (had_dup && !card_tag.empty()) {
+            ui_.retro_status_banner = "Deleted " + deleted_title + " from " + card_tag + " (other copy kept)";
+          } else if (!card_tag.empty()) {
+            ui_.retro_status_banner = "Deleted " + deleted_title + " from " + card_tag + " (saves kept)";
+          } else {
+            ui_.retro_status_banner = "Deleted " + deleted_title + " (saves kept)";
+          }
           ui_.retro_status_until_ms = SDL_GetTicks() + 3500;
           ui_.modal = ModalType::None;
         } else {

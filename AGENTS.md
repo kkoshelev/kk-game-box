@@ -48,6 +48,7 @@ Then:
 | `config.example.json` | Annotated starter config (validated by `docs/config.schema.json`) |
 | `examples/companion-api/` | Zero-dependency Python + Dockerfile reference Companion API (bare-metal LAN WoL + Sunshine/Apollo/Vibepollo Admin API bridge) |
 | `tools/burn-sd.sh` | Single-pass Linux SD card flasher: burns `.img.gz`, stages FAT32 `/kk-provision/`, expands `STORAGE` offline (removing `.please_resize_me` without creating `.config`/`.cache`), and pre-populates `/storage/games-internal/roms/` |
+| `tools/dev-deploy.sh` | Fast Loop A out-of-tree cross-compile (`RK3566`/`RK3326` via cached ROCKNIX toolchain + sysroot `pkg-config`), strip, atomic SSH hot-deploy (`/storage/dev/kk-game-box` + `essway.service.d/99-kk-bin.conf`), live `essway` verification, and `--revert` cleanup |
 | `tools/provision-sd.sh` | Reusable SD card provisioning script (config, custom brand icon, Moonlight certs, optional wake token & Wi-Fi) |
 | `tools/sync-rom-list.py` | Syncs a selected list of retro ROMs + scraped box art/videos + filtered `gamelist.xml` + optional BIOS into `/storage/games-internal/roms/` (local mount or SSH) |
 
@@ -123,8 +124,17 @@ for view in retro retro-games store-systems store-games downloads manage-storage
 done
 ```
 
-### ROCKNIX Cross-Compile (`RK3566` / `RK3326`)
-See [docs/rocknix-integration.md](docs/rocknix-integration.md) for full packaging, `start_es.sh`, `sleep.sh`, and prebake steps. Incremental package rebuild once toolchain/SDL2 are cached (~25s):
+### ROCKNIX Cross-Compile (`RK3566` / `RK3326`) & Fast Loop A Hot-Deploy
+For rapid on-device iteration without rebuilding a full OS image (~5–15s, no reboot), use `tools/dev-deploy.sh` against a cached ROCKNIX toolchain (sets `PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR`, and `-DPKG_CONFIG_EXECUTABLE` cleanly so host `/usr/include` is never picked up, strips the binary, deploys atomically to `/storage/dev/kk-game-box`, wires `essway.service.d/99-kk-bin.conf`, restarts `essway`, and checks logs):
+```bash
+# Cross-compile + hot-deploy + verify live on handheld
+./tools/dev-deploy.sh --device RK3566 --host root@<HANDHELD_IP>
+
+# Revert temporary override back to baked /usr/bin/kk-game-box before OTA or clean-boot tests
+./tools/dev-deploy.sh --host root@<HANDHELD_IP> --revert
+```
+
+See [docs/rocknix-integration.md](docs/rocknix-integration.md) for full packaging, `start_es.sh`, `sleep.sh`, and prebake steps. Incremental ROCKNIX package rebuild once toolchain/SDL2 are cached (~25s):
 ```bash
 PROJECT=ROCKNIX DEVICE=RK3566 ARCH=aarch64 ./scripts/clean kk-game-box
 PROJECT=ROCKNIX DEVICE=RK3566 ARCH=aarch64 ./scripts/build kk-game-box

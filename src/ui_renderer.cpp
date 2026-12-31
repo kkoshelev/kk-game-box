@@ -1831,7 +1831,20 @@ void UiRenderer::RenderRetroGamesBrowser(const SystemSnapshot& snap, const Retro
                sel ? kTextWhite : kSkySoft, 255, list_inner_w - right_w - (tx - list_x0));
     } else {
       const auto& g = games[idx - n_inc];
-      int max_tw = list_inner_w - (g.favorite ? 42 : 24);
+      int right_edge = list_x0 + list_inner_w - (g.favorite ? 32 : 10);
+      if (!g.duplicate_paths.empty()) {
+        int copies = 1 + static_cast<int>(g.duplicate_paths.size());
+        std::string dup_tag = std::to_string(copies) + "×";
+        int bw = MeasureTextWidth(font_badge_, dup_tag) + 12;
+        int bh = 18;
+        int bx = right_edge - bw;
+        gfx_.DrawRoundedBox(bx, rcy - bh / 2, bw, bh, 9.0f, kAmberPillBg, 235, 1.1f,
+                            sel ? kGold : kAmberPillBd, 255);
+        DrawText(font_badge_, dup_tag, bx + bw / 2, rcy - TTF_FontHeight(font_badge_) / 2,
+                 sel ? kGold : kGoldSoft, 255, 0, true);
+        right_edge = bx - 8;
+      }
+      int max_tw = std::max(24, right_edge - tx);
       DrawText(rf, g.title, tx, rcy - TTF_FontHeight(rf) / 2,
                sel ? kTextWhite : 0xDAE0EA, 255, max_tw);
       if (g.favorite) {
@@ -1928,6 +1941,33 @@ void UiRenderer::RenderRetroGamesBrowser(const SystemSnapshot& snap, const Retro
       RenderRetroFallbackArt(ax, ay, aw, ah, 10.0f, sel_game);
     }
     gfx_.DrawRoundedBox(ax, ay, aw, ah, 10.0f, 0x000000, 0, 1.2f, kBorderMuted, 220);
+  }
+
+  if (!sel_is_incoming && !sel_game.duplicate_paths.empty()) {
+    std::vector<std::string> card_tags;
+    auto add_tag = [&](const std::string& p) {
+      std::string t = StorageCardTagForPath(p, cfg);
+      if (!t.empty() && std::find(card_tags.begin(), card_tags.end(), t) == card_tags.end()) {
+        card_tags.push_back(std::move(t));
+      }
+    };
+    add_tag(sel_game.rom_path);
+    for (const auto& dp : sel_game.duplicate_paths) add_tag(dp);
+    std::string dup_lbl;
+    for (size_t ti = 0; ti < card_tags.size(); ++ti) {
+      if (ti > 0) dup_lbl += " + ";
+      dup_lbl += card_tags[ti];
+    }
+    if (dup_lbl.empty()) {
+      dup_lbl = std::to_string(1 + sel_game.duplicate_paths.size()) + "× COPIES";
+    }
+    int dpw = MeasureTextWidth(font_badge_, dup_lbl) + 16;
+    int dph = 22;
+    int dpx = ax + 8;
+    int dpy = ay + 8;
+    gfx_.DrawRoundedBox(dpx, dpy, dpw, dph, 11.0f, 0x0E121C, 225, 1.2f, kGoldBorderDim, 240);
+    DrawText(font_badge_, dup_lbl, dpx + dpw / 2, dpy + (dph - TTF_FontHeight(font_badge_)) / 2,
+             kGold, 255, 0, true);
   }
 
   int ty = ay + ah + (wide ? 12 : 10);
@@ -2607,7 +2647,8 @@ void UiRenderer::RenderDownloadsTab(const DownloadSnapshot& downloads, const UiS
   }
 }
 
-void UiRenderer::RenderManageStoragePage(const AppConfig& cfg, const UiState& ui) {
+void UiRenderer::RenderManageStoragePage(const RetroLibrary& retro, const AppConfig& cfg,
+                                         const UiState& ui) {
   bool wide = (mode_ == LayoutMode::Wide16x9);
   int top_y = (wide ? 60 : 54) + 12;
   int bot_y = height_ - (wide ? 46 : 44) - 12;
@@ -2672,7 +2713,20 @@ void UiRenderer::RenderManageStoragePage(const AppConfig& cfg, const UiState& ui
     DrawText(font_bold_, sz_s, sx + szw / 2, rcy - TTF_FontHeight(font_bold_) / 2,
              sel ? kGold : kGoldSoft, 255, 0, true);
 
-    int max_tw = (sx - 14) - (pad_x + 16);
+    int right_limit = sx - 14;
+    if (retro.IsDuplicatePath(g.rom_path)) {
+      std::string dlbl = wide ? "DUPLICATE" : "DUP";
+      int dw = MeasureTextWidth(font_badge_, dlbl) + 16;
+      int dh = 22;
+      int dx = sx - 10 - dw;
+      gfx_.DrawRoundedBox(dx, rcy - dh / 2, dw, dh, 11.0f, kAmberPillBg, 240, 1.1f,
+                          sel ? kGold : kAmberPillBd, 255);
+      DrawText(font_badge_, dlbl, dx + dw / 2, rcy - TTF_FontHeight(font_badge_) / 2,
+               sel ? kGold : kGoldSoft, 255, 0, true);
+      right_limit = dx - 12;
+    }
+
+    int max_tw = std::max(40, right_limit - (pad_x + 16));
     DrawText(font_bold_, g.title, pad_x + 16, rcy - TTF_FontHeight(font_bold_) + 1, kTextWhite, 255, max_tw);
     std::string sub_line = g.system_name;
     std::string card_tag = StorageCardTagForPath(g.rom_path, cfg);
@@ -2776,7 +2830,7 @@ void UiRenderer::RenderRetroTab(const SystemSnapshot& snap, const RetroLibrary& 
 }
 
 void UiRenderer::RenderRetroInfoModal(const RetroLibrary& retro, const DownloadSnapshot& downloads,
-                                      const UiState& ui) {
+                                      const AppConfig& cfg, const UiState& ui) {
   RetroGame g;
   bool is_store = ui.store_open;
   if (is_store) {
@@ -2843,8 +2897,27 @@ void UiRenderer::RenderRetroInfoModal(const RetroLibrary& retro, const DownloadS
   if (!g.players.empty()) m2 += g.players + " Players";
   if (!is_store && g.favorite) m2 += (m2.empty() ? "Favorite" : "  •  Favorite");
   if (g.size_bytes > 0) {
-    std::string sz_lbl = FormatBytes(g.size_bytes) + (is_store ? " • Online Store" : " on SD");
+    std::string card_tag = is_store ? "" : StorageCardTagForPath(g.rom_path, cfg);
+    std::string loc_lbl = is_store ? " • Online Store"
+                                   : (card_tag.empty() ? " on SD" : (" on " + card_tag));
+    std::string sz_lbl = FormatBytes(g.size_bytes) + loc_lbl;
     m2 += (m2.empty() ? sz_lbl : ("  •  " + sz_lbl));
+  }
+  if (!is_store && !g.duplicate_paths.empty()) {
+    std::vector<std::string> dup_tags;
+    for (const auto& dp : g.duplicate_paths) {
+      std::string t = StorageCardTagForPath(dp, cfg);
+      if (!t.empty() && std::find(dup_tags.begin(), dup_tags.end(), t) == dup_tags.end()) {
+        dup_tags.push_back(std::move(t));
+      }
+    }
+    std::string dup_s;
+    for (size_t i = 0; i < dup_tags.size(); ++i) {
+      if (i > 0) dup_s += "/";
+      dup_s += dup_tags[i];
+    }
+    std::string dpart = dup_s.empty() ? "Duplicate copy" : ("Duplicate on " + dup_s);
+    m2 += (m2.empty() ? dpart : ("  •  " + dpart));
   }
   if (!m2.empty()) DrawText(font_small_, m2, hx, ty + 58, kTextSecondary, 255, hmax);
 
@@ -3214,7 +3287,7 @@ void UiRenderer::RenderSettingsTab(const SystemSnapshot& snap, const RetroLibrar
   } else if (ui.settings_view == SettingsView::Wifi) {
     RenderWifiTab(snap, device, ui);
   } else if (ui.settings_view == SettingsView::ManageStorage) {
-    RenderManageStoragePage(cfg, ui);
+    RenderManageStoragePage(retro, cfg, ui);
   } else {
     RenderSettingsSubpage(snap, retro, device, cfg, ui);
   }
@@ -3601,7 +3674,7 @@ void UiRenderer::RenderModal(const SystemSnapshot& snap, const RetroLibrary& ret
     return;
   }
   if (ui.modal == ModalType::RetroInfo) {
-    RenderRetroInfoModal(retro, downloads, ui);
+    RenderRetroInfoModal(retro, downloads, cfg, ui);
     return;
   }
   if (ui.modal == ModalType::StoreSearch) {
@@ -3613,14 +3686,30 @@ void UiRenderer::RenderModal(const SystemSnapshot& snap, const RetroLibrary& ret
 
   if (ui.modal == ModalType::RetroDeleteConfirm) {
     int mw = std::min(width_ - 56, 520);
-    int mh = 250;
+    int mh = 256;
     int mx = (width_ - mw) / 2;
     int my = (height_ - (wide ? 46 : 44) - mh) / 2;
 
     gfx_.DrawGlowBox(mx, my, mw, mh, 16.0f, 14, kRed, 60);
     gfx_.DrawRoundedBox(mx, my, mw, mh, 16.0f, kBgModal, 255, 2.0f, kRed, 255);
 
+    std::string card_tag = StorageCardTagForPath(ui.delete_target_game.rom_path, cfg);
+    std::vector<std::string> siblings = retro.DuplicateSiblingPaths(ui.delete_target_game.rom_path);
+    std::vector<std::string> other_tags;
+    for (const auto& sp : siblings) {
+      std::string t = StorageCardTagForPath(sp, cfg);
+      if (!t.empty() && std::find(other_tags.begin(), other_tags.end(), t) == other_tags.end()) {
+        other_tags.push_back(std::move(t));
+      }
+    }
+    std::string other_lbl;
+    for (size_t i = 0; i < other_tags.size(); ++i) {
+      if (i > 0) other_lbl += "/";
+      other_lbl += other_tags[i];
+    }
+
     std::string badge = "FREE " + FormatBytes(ui.delete_target_game.size_bytes);
+    if (!card_tag.empty()) badge += "  •  " + card_tag;
     int pw = MeasureTextWidth(font_badge_, badge) + 24;
     gfx_.DrawRoundedBox(width_ / 2 - pw / 2, my + 22, pw, 24, 12.0f, kRedPillBg, 255, 1.2f, kRed, 255);
     DrawText(font_badge_, badge, width_ / 2, my + 22 + (24 - TTF_FontHeight(font_badge_)) / 2,
@@ -3628,10 +3717,23 @@ void UiRenderer::RenderModal(const SystemSnapshot& snap, const RetroLibrary& ret
 
     DrawText(font_title_, "Delete " + ui.delete_target_game.title + "?", width_ / 2, my + 60,
              kTextWhite, 255, mw - 40, true);
-    DrawWrappedText(font_body_,
-                    "Removes the ROM file (" + FormatBytes(ui.delete_target_game.size_bytes) +
-                        ") from your SD card to free up space. Your save files and savestates will be kept safely.",
-                    mx + 32, my + 98, mw - 64, 23, 3, kTextSecondary, 255, true);
+
+    std::string body_msg;
+    if (!siblings.empty()) {
+      std::string this_lbl = card_tag.empty() ? "this" : card_tag;
+      std::string keep_lbl = other_lbl.empty() ? "The other card's copy" : ("Your " + other_lbl + " copy");
+      body_msg = "Removes only the " + this_lbl + " copy (" +
+                 FormatBytes(ui.delete_target_game.size_bytes) + ") to free up space. " +
+                 keep_lbl + " and save files will remain untouched.";
+    } else if (!card_tag.empty()) {
+      body_msg = "Removes the ROM file (" + FormatBytes(ui.delete_target_game.size_bytes) +
+                 ") from " + card_tag +
+                 " to free up space. Your save files and savestates will be kept safely.";
+    } else {
+      body_msg = "Removes the ROM file (" + FormatBytes(ui.delete_target_game.size_bytes) +
+                 ") from your SD card to free up space. Your save files and savestates will be kept safely.";
+    }
+    DrawWrappedText(font_body_, body_msg, mx + 32, my + 98, mw - 64, 23, 3, kTextSecondary, 255, true);
 
     int bw = (mw - 76) / 2;
     int bh = 42;
@@ -3648,7 +3750,8 @@ void UiRenderer::RenderModal(const SystemSnapshot& snap, const RetroLibrary& ret
     if (f1) gfx_.DrawGlowBox(dx, by, bw, bh, 10.0f, 6, kRed, 75);
     gfx_.DrawRoundedBox(dx, by, bw, bh, 10.0f, f1 ? kRed : kBgSurface, 255,
                         f1 ? 0.0f : 1.3f, kRed, 220);
-    DrawText(font_bold_, "Delete ROM", dx + bw / 2, by + (bh - TTF_FontHeight(font_bold_)) / 2,
+    std::string del_btn = (!card_tag.empty() && !siblings.empty()) ? ("Delete " + card_tag) : "Delete ROM";
+    DrawText(font_bold_, del_btn, dx + bw / 2, by + (bh - TTF_FontHeight(font_bold_)) / 2,
              kTextWhite, 255, bw - 12, true);
     return;
   }
