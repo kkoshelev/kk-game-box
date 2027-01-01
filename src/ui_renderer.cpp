@@ -290,14 +290,18 @@ bool UiRenderer::Init(SDL_Renderer* renderer, int width, int height,
   height_ = height;
   mode_ = SelectLayoutMode(width, height);
   gfx_.Init(ren_);
+  SetBrandIconPath(brand_icon_path);
+  SDL_SetRenderDrawBlendMode(ren_, SDL_BLENDMODE_BLEND);
+  LoadFonts();
+  return font_body_ != nullptr;
+}
+
+void UiRenderer::SetBrandIconPath(const std::string& brand_icon_path) {
   if (!brand_icon_path.empty() && std::filesystem::exists(brand_icon_path)) {
     brand_icon_path_ = brand_icon_path;
   } else {
     brand_icon_path_ = FindAssetPath("logo-icon.png");
   }
-  SDL_SetRenderDrawBlendMode(ren_, SDL_BLENDMODE_BLEND);
-  LoadFonts();
-  return font_body_ != nullptr;
 }
 
 void UiRenderer::ClearTextCache() {

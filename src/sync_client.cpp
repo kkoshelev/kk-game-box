@@ -1246,6 +1246,140 @@ bool SyncClient::LeaveServer(std::string* out_error) const {
   return false;
 }
 
+namespace {
+
+std::string DetectImageExt(const std::string& bytes) {
+  if (bytes.size() >= 8 &&
+      static_cast<unsigned char>(bytes[0]) == 0x89 && bytes[1] == 'P' &&
+      bytes[2] == 'N' && bytes[3] == 'G') {
+    return ".png";
+  }
+  if (bytes.size() >= 3 &&
+      static_cast<unsigned char>(bytes[0]) == 0xFF &&
+      static_cast<unsigned char>(bytes[1]) == 0xD8 &&
+      static_cast<unsigned char>(bytes[2]) == 0xFF) {
+    return ".jpg";
+  }
+  if (bytes.size() >= 12 &&
+      bytes.compare(0, 4, "RIFF") == 0 && bytes.compare(8, 4, "WEBP") == 0) {
+    return ".webp";
+  }
+  return "";
+}
+
+std::string FetchServerBrandIcon(const AppConfig& cfg, const std::string& base_url,
+                                 const std::string& icon_url, const std::string& bearer_token) {
+  if (icon_url.empty() || cfg.cache_dir.empty()) return "";
+  std::string full_url = icon_url;
+  bool same_origin = false;
+  if (icon_url.rfind("http://", 0) == 0 || icon_url.rfind("https://", 0) == 0) {
+    same_origin = (!base_url.empty() && icon_url.rfind(base_url, 0) == 0);
+  } else {
+    if (base_url.empty()) return "";
+    full_url = base_url + (icon_url.front() == '/' ? icon_url : ("/" + icon_url));
+    same_origin = true;
+  }
+
+  std::string brand_dir = cfg.cache_dir + "/brand";
+  std::string meta_path = brand_dir + "/icon.meta";
+  std::string prev_url, prev_etag, prev_file;
+  {
+    std::ifstream in(meta_path);
+    if (in) {
+      std::getline(in, prev_url);
+      std::getline(in, prev_etag);
+      std::getline(in, prev_file);
+    }
+  }
+  std::error_code ec;
+  bool have_cached = (!prev_file.empty() && fs::exists(prev_file, ec) && fs::is_regular_file(prev_file, ec));
+
+  CURL* curl = curl_easy_init();
+  if (!curl) return have_cached ? prev_file : cfg.brand_icon_path;
+
+  std::string body;
+  std::string resp_etag;
+  struct curl_slist* hdrs = nullptr;
+  hdrs = curl_slist_append(hdrs, "Connection: close");
+  if (same_origin && !bearer_token.empty()) {
+    hdrs = curl_slist_append(hdrs, ("Authorization: Bearer " + bearer_token).c_str());
+  }
+  if (have_cached && prev_url == full_url && !prev_etag.empty()) {
+    hdrs = curl_slist_append(hdrs, ("If-None-Match: " + prev_etag).c_str());
+  }
+
+  curl_easy_setopt(curl, CURLOPT_URL, full_url.c_str());
+  curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlWriteToString);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+  curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, CurlCaptureEtag);
+  curl_easy_setopt(curl, CURLOPT_HEADERDATA, &resp_etag);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 4L);
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 1L);
+  curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
+  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+
+  CURLcode rc = curl_easy_perform(curl);
+  long code = 0;
+  curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+  curl_slist_free_all(hdrs);
+  curl_easy_cleanup(curl);
+
+  if (rc == CURLE_OK && code == 304 && have_cached) {
+    return prev_file;
+  }
+  if (rc != CURLE_OK || code != 200 || body.empty() || body.size() > 2 * 1024 * 1024) {
+    return (have_cached && prev_url == full_url) ? prev_file : cfg.brand_icon_path;
+  }
+
+  std::string ext = DetectImageExt(body);
+  if (ext.empty()) {
+    return (have_cached && prev_url == full_url) ? prev_file : cfg.brand_icon_path;
+  }
+
+  fs::create_directories(brand_dir, ec);
+  char hex[32];
+  std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(Fnv1a64(body)));
+  std::string dest = brand_dir + "/icon-" + std::string(hex) + ext;
+  if (!fs::exists(dest, ec)) {
+    std::string tmp = dest + ".tmp";
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) return have_cached ? prev_file : cfg.brand_icon_path;
+    out.write(body.data(), static_cast<std::streamsize>(body.size()));
+    out.close();
+    if (!out) {
+      fs::remove(tmp, ec);
+      return have_cached ? prev_file : cfg.brand_icon_path;
+    }
+    fs::rename(tmp, dest, ec);
+    if (ec) {
+      fs::remove(tmp, ec);
+      return have_cached ? prev_file : cfg.brand_icon_path;
+    }
+  }
+
+  // Clean up previous versioned icon files so cache_dir/brand stays tiny
+  for (const auto& ent : fs::directory_iterator(brand_dir, ec)) {
+    if (!ent.is_regular_file()) continue;
+    std::string fname = ent.path().filename().string();
+    if (fname.rfind("icon-", 0) == 0 && ent.path().string() != dest) {
+      fs::remove(ent.path(), ec);
+    }
+  }
+
+  std::ofstream meta(meta_path + ".tmp", std::ios::trunc);
+  if (meta) {
+    meta << full_url << "\n" << resp_etag << "\n" << dest << "\n";
+    meta.close();
+    fs::rename(meta_path + ".tmp", meta_path, ec);
+  }
+  return dest;
+}
+
+}  // namespace
+
 DeviceSelfPolicy SyncClient::FetchDeviceSelfSync() const {
   DeviceSelfPolicy pol;
   if (demo_mode_) return pol;
@@ -1272,6 +1406,10 @@ DeviceSelfPolicy SyncClient::FetchDeviceSelfSync() const {
   pol.server_url = prov.server_url.empty() ? base : prov.server_url;
   pol.app_title = prov.app_title;
   pol.host_label = prov.host_label;
+  pol.icon_url = prov.icon_url;
+  if (!pol.icon_url.empty()) {
+    pol.brand_icon_path = FetchServerBrandIcon(cfg, pol.server_url, pol.icon_url, tok);
+  }
   pol.scope_retro = prov.scope_retro;
   pol.scope_streaming = prov.scope_streaming;
   pol.tier_override = prov.tier_override;

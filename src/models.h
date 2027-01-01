@@ -193,6 +193,8 @@ struct DeviceSelfPolicy {
   std::string server_url;
   std::string app_title;
   std::string host_label;
+  std::string icon_url;
+  std::string brand_icon_path;
   bool scope_retro = true;
   bool scope_streaming = false;
   int tier_override = 0;

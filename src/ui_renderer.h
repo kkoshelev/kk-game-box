@@ -139,6 +139,7 @@ class UiRenderer {
   ~UiRenderer();
 
   bool Init(SDL_Renderer* renderer, int width, int height, const std::string& brand_icon_path = "");
+  void SetBrandIconPath(const std::string& brand_icon_path);
   void Shutdown();
   void Resize(int width, int height);
 

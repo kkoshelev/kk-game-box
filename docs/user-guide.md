@@ -2,7 +2,7 @@
 
 This guide shows what **KK Game Box** looks like in daily use (using real screenshots captured directly from the compiled C++ app) across its offline-first top-level navigation: **`Retro` → `[↓]` *(when downloading)* → [`Streaming`] → `Settings` → `Help`**.
 
-- **Offline-first by default (`Auto`):** The console boots directly into **`Retro`** so local games are immediately playable with zero Wi-Fi walls. When Wi-Fi is off (or no streaming servers are configured), the **`Streaming`** tab stays hidden (`Retro · Settings · Help`), the top-bar Wi-Fi icon stays calm muted gray, and zero background server checks run.
+- **Offline-first by default (`Auto`):** A clean install boots directly into **`Retro`** with zero prebaked secrets so local games are immediately playable with zero Wi-Fi walls, showing **`(X) Connect Server`** to join any `kk-game-server` anytime. When Wi-Fi is off (or no streaming servers are configured), the **`Streaming`** tab stays hidden (`Retro · Settings · Help`), the top-bar Wi-Fi icon stays calm muted gray, and zero background server checks run.
 - **Dynamic `[↓]` Downloads tab:** Appears automatically as a compact animated progress ring + count badge only while 1 or more Store downloads are active, queued, paused, or failed — disappearing cleanly as soon as everything finishes so the header stays uncluttered on `640×480` and `854×480` screens.
 - **Optional `Streaming` tab (`Settings → Streaming`):** Choose **`Auto`** *(default: appears only when Wi-Fi is connected and ≥1 server is configured)*, **`Always Show`**, or **`Always Hide`** *(pure offline retro console — hides both the tab and the disconnected Wi-Fi icon)*.
 
@@ -23,7 +23,9 @@ Only populated systems appear. Each card pairs an unbranded 3D studio hardware r
 Inside any system, press **`(A)`** to launch immediately via ROCKNIX's default core (`runemu.sh` — zero core pickers or emulator menus):
 - **Fast browsing:** 10 rows on Wide / 8 rows on Compact, `3 / 135` position counter, and **`L2` / `R2`** A–Z letter jump.
 - **In-app `.mp4` video preview:** After pausing ~1.2s on a game with scraped video, the preview plays cleanly inside the box-art frame at low volume (~30%); press **`(X)`** anytime to toggle Mute/Unmute immediately.
-- **Descriptions & Favorites:** 4-line auto-scrolling summary right below the box art, **`START`** for a scrollable full-description modal, and **`(Y)`** to toggle Favorite ★.
+- **Deduplicated dual-SD browsing:** If the same game exists on both TF2 and TF1, **`Retro`** shows a single clean entry marked with a **`2 copies`** badge (while **`Manage Storage`** lists each physical copy tagged `TF2` / `TF1` so you can delete the duplicate cleanly).
+- **ScummVM & directory games:** Downloading directory-based games (such as ScummVM) from the Store automatically extracts the archive, registers the game entry, and makes it playable immediately.
+- **Descriptions & Favorites:** 4-line auto-scrolling summary right below the box art, **`START`** for a scrollable full-description modal (with **`(X) Delete ROM`**), and **`(Y)`** to toggle Favorite ★.
 
 | Wide 16:9 Game List | Compact 4:3 Game List |
 | :---: | :---: |
@@ -116,19 +118,34 @@ If PC games cannot be loaded, **KK Game Box** explains *why* in plain, non-techn
 
 ---
 
-## Story 4 — Unified Settings, Streaming Visibility & Multi-Profile Wi-Fi (`Settings`)
+## Story 4 — Zero-Touch Server Enrollment, Settings & Multi-Profile Wi-Fi (`Settings`)
 
-All console configuration lives in one clean **`Settings`** hub with six focused entries:
+All console configuration lives in one clean **`Settings`** hub with seven focused entries:
 1. **`Wi-Fi & Network`** — Multi-profile Wi-Fi list + big-key gamepad keyboard + live IP address.
-2. **`Streaming`** — Choose `Streaming Tab` (`Auto` / `Always Show` / `Always Hide`), `Quality Preset`, `4s Launch Menu Tip`, and `Performance HUD` (stream-tuning rows collapse automatically in `Always Hide` pure-offline mode).
-3. **`Display & Audio`** — Screen Brightness and Speaker Volume.
-4. **`Retro Library`** — Rescan ROMs, open **`Manage Storage`** (largest-first ROM cleanup keeping saves), pick **`Download Storage`** (`Auto (TF2 → TF1)` / `External (TF2)` / `Internal (TF1)`), and toggle video previews / default preview mute.
-5. **`Advanced Mode`** — Confirmation-guarded handoff to full EmulationStation (exiting EmulationStation returns straight to KK Game Box).
-6. **`System`** — Device info, Sleep, Reboot, and Power Off.
+2. **`Server & Account`** — Zero-touch RFC 8628 server enrollment (enter server URL → scan QR or type `ABCD-EFGH` code in Web Admin → auto-saves scoped token, server-controlled title & brand icon, and auto-pairs Moonlight hosts in the background), live automatic permission/branding sync (`GET /api/devices/me`), and **`Leave Server`** (revokes token server-side and resets branding back to defaults).
+3. **`Streaming`** — Choose `Streaming Tab` (`Auto` / `Always Show` / `Always Hide`), `Quality Preset`, `4s Launch Menu Tip`, and `Performance HUD` (stream-tuning rows collapse automatically in `Always Hide` pure-offline mode).
+4. **`Display & Audio`** — Screen Brightness and Speaker Volume.
+5. **`Retro Library`** — Rescan ROMs, open **`Manage Storage`** (largest-first ROM cleanup keeping saves), pick **`Download Storage`** (`Auto (TF2 → TF1)` / `External (TF2)` / `Internal (TF1)`), and toggle video previews / default preview mute.
+6. **`Advanced Mode`** — Confirmation-guarded handoff to full EmulationStation (exiting EmulationStation returns straight to KK Game Box).
+7. **`System`** — Device info, Sleep, Reboot, and Power Off.
 
 | Wide 16:9 Settings Hub | Compact 4:3 Settings Hub |
 | :---: | :---: |
 | ![Wide Settings Hub](images/wide-settings.png) | ![Compact Settings Hub](images/compact-settings.png) |
+
+### Zero-Touch Server Enrollment & Server-Controlled Branding
+Connect a clean handheld to any [`kk-game-server`](https://github.com/kkoshelev/kk-game-server) in seconds via **`(X) Connect Server`** on the Retro tab or **`Settings → Server & Account`**:
+- Enter your server URL, then scan the QR code or approve the 8-character code in Web Admin.
+- Once approved, **KK Game Box** saves its scoped Bearer token (`chmod 600`), pulls the server's handheld title, host label, and brand icon automatically (`ETag`/`304`), silently auto-pairs allowed streaming hosts via `:pairClient`, and stays in sync whenever an admin updates scopes, servers, or branding.
+- Choosing **`Leave Server`** revokes the device token immediately and restores clean default branding while keeping all local Retro ROMs and saves untouched.
+
+| `Settings → Server & Account` | RFC 8628 QR & Code Enrollment |
+| :---: | :---: |
+| ![Server and Account](images/wide-settings-server.png) | ![Device Enrollment QR Code](images/wide-enroll-code.png) |
+
+| Leave Server Confirmation | Retro-Only Scope Notice |
+| :---: | :---: |
+| ![Leave Server Confirmation](images/wide-leave-server.png) | ![Retro-Only Streaming Scope](images/wide-streaming-scope.png) |
 
 | `Settings → Streaming` (`Auto` Expanded) | `Settings → Streaming` (`Always Hide` Offline Mode) |
 | :---: | :---: |

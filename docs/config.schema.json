@@ -8,17 +8,17 @@
     "app_title": {
       "type": "string",
       "default": "KK Game Box",
-      "description": "Display title shown in top bar, window title, and notifications."
+      "description": "Display title shown in top bar, window title, and notifications. Synced automatically from branding.appTitle when enrolled with kk-game-server and reset on Leave Server."
     },
     "host_label": {
       "type": "string",
       "default": "Server",
-      "description": "Friendly name of the host/PC shown in wake and sleeping banners (e.g. 'Gaming PC', 'Home Server')."
+      "description": "Friendly name of the host/PC shown in wake and sleeping banners. Synced from branding.hostLabel when enrolled and reset on Leave Server."
     },
     "brand_icon_path": {
       "type": "string",
       "default": "",
-      "description": "Optional absolute path to a custom PNG icon (e.g. '/storage/.config/kk-game-box/brand-icon.png'). Falls back to bundled logo-icon.png."
+      "description": "Optional absolute path to a custom PNG/JPEG/WebP brand icon. Synced automatically from branding.iconUrl when enrolled (cached under <cache_dir>/brand/), or set manually for offline use. Empty falls back to bundled logo-icon.png."
     },
     "config_dir": {
       "type": "string",
@@ -117,7 +117,7 @@
     },
     "scope_streaming": {
       "type": "boolean",
-      "default": true,
+      "default": false,
       "description": "Enrolled scope: PC Streaming access."
     },
     "wake_api_base": {

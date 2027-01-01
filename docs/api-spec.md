@@ -146,8 +146,13 @@ Polled every `interval` seconds (backing off by `+5s` on `"slow_down"`):
 - `status`: `"pending"` | `"slow_down"` | `"denied"` | `"expired"` | `"approved"`.
 - `provisioning` is **burn-after-read** (`410` on repeat poll). `kk-game-box` persists `deviceToken` (`chmod 600`) and updates `config.json` atomically.
 
-### 3.3 `POST /api/devices/me:leave` (Handheld Bearer)
-Invoked from **Settings → Server & Account → Leave Server**. Immediately revokes the calling device's Bearer token server-side; `kk-game-box` then clears its local token and server settings while leaving all local Retro ROMs and saves untouched.
+### 3.3 `GET /api/devices/me` & `GET /api/branding/icon` (Live Policy & Server-Controlled Branding Sync)
+`kk-game-box` automatically polls `GET /api/devices/me` (with `Authorization: Bearer <token>`) on boot once Wi-Fi is connected, every 60 seconds, and immediately on any `403 PERMISSION_DENIED` response from Store or Streaming:
+- **Live permissions & server list:** Applies updated `deviceName`, `scopes` (`retroStore`, `streaming`, `allowedServers[]`), `tierOverride`, `retroStoreEnabled`, API bases, and `servers[]` seamlessly in the background — closing the Store or hiding the Streaming tab immediately if an admin revokes that scope, or exposing newly assigned VMs and triggering background `:pairClient` auto-pairing automatically.
+- **Server-controlled branding:** Syncs `branding.appTitle` (from server's `branding.handheld_title`), `branding.hostLabel`, and downloads `branding.iconUrl` (or `/api/branding/icon` with `ETag` / `If-None-Match` → `304`) into `<cache_dir>/brand/` to hot-swap the top-bar icon at runtime without restarting.
+
+### 3.4 `POST /api/devices/me:leave` (Handheld Bearer)
+Invoked from **Settings → Server & Account → Leave Server**. Immediately revokes the calling device's Bearer token server-side; `kk-game-box` then clears its local token, server settings, and cached server brand icon — resetting `app_title` (`"KK Game Box"`), `host_label` (`"Server"`), and the top-bar icon back to clean defaults while leaving all local Retro ROMs and saves untouched.
 
 ---
 

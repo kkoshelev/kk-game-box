@@ -12,11 +12,11 @@ See [config.example.json](../config.example.json) for a ready-to-edit template, 
 
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `app_title` | string | `"KK Game Box"` | Title shown in the top bar, window title, and fallback notifications. |
-| `host_label` | string | `"Server"` | Friendly host name shown in wake/sleep banners (e.g., `"Gaming PC"`, `"Home Server"`). |
-| `brand_icon_path` | string | `""` | Optional absolute path to a custom PNG brand icon (e.g., `/storage/.config/kk-game-box/brand-icon.png`). Leave empty to use the bundled default icon. |
-| `config_dir` | string | `"/storage/.config/kk-game-box"` | Directory for `config.json` and optional `wake_token`. |
-| `cache_dir` | string | `"/storage/.cache/kk-game-box"` | Directory for cached `catalog.json`, portrait covers (`covers/`), Retro index (`retro_index.json`), Store API cache (`store-api/`, max `16 MB`), and Store media cache (`store-media/`, max `100 MB`). |
+| `app_title` | string | `"KK Game Box"` | Title shown in the top bar, window title, and OSD notifications. Automatically synced from `kk-game-server` (`branding.handheld_title` → `appTitle`) on join/live sync and reset to `"KK Game Box"` on **Leave Server**. |
+| `host_label` | string | `"Server"` | Friendly host name shown in wake/sleep banners. Automatically synced from `branding.hostLabel` when enrolled and reset on **Leave Server**. |
+| `brand_icon_path` | string | `""` | Optional absolute path to a custom PNG/JPEG/WebP brand icon. Automatically downloaded and hot-swapped from the server's `branding.iconUrl` (cached in `<cache_dir>/brand/` with `ETag`/`304`) when enrolled, and reset to bundled `logo-icon.png` on **Leave Server**. |
+| `config_dir` | string | `"/storage/.config/kk-game-box"` | Directory for `config.json`, `wake_token` (`chmod 600`), and burn-after-read `provision.json`. |
+| `cache_dir` | string | `"/storage/.cache/kk-game-box"` | Directory for cached `catalog.json`, portrait covers (`covers/`), server brand icon (`brand/`), Retro index (`retro_index.json`), Store API cache (`store-api/`, max `16 MB`), and Store media cache (`store-media/`, max `100 MB`). |
 | `moonlight_cert_dir` | string | `"/storage/.cache/moonlight"` | Directory containing paired `client.pem`, `key.pem`, and `uniqueid.dat`. |
 | `moonlight_bin` | string | `"/usr/bin/moonlight"` | Path to the `moonlight-embedded` binary. |
 | `gamecontrollerdb_path` | string | `"/storage/.config/SDL-GameControllerDB/gamecontrollerdb.txt"` | SDL gamecontroller mapping file passed to Moonlight (loaded last by `kk-game-box` so user overrides take precedence). |
@@ -30,6 +30,11 @@ See [config.example.json](../config.example.json) for a ready-to-edit template, 
 | `retro_video_previews` | bool | `true` | Play scraped `.mp4` game preview clips inside the Retro game list after ~1.2s hover (requires FFmpeg build). |
 | `retro_video_muted` | bool | `false` | Mute Retro video preview audio by default (`false` = low ~30% volume; toggled live anytime via **`(X)`**). |
 | `download_storage_mode` | string | `"auto"` | Target storage card for Game Store downloads on dual-SD handhelds: `"auto"` (External TF2 `/storage/roms` first, automatically spilling to Internal TF1 `/storage/games-internal/roms` if TF2 is full/unavailable), `"external"` (TF2 only), or `"internal"` (TF1 only). The UI picker in `Settings → Retro Library` and `(Y)` in `Manage Storage` appears automatically only when two distinct SD cards are mounted. |
+| `server_url` | string | `""` | Enrolled `kk-game-server` base URL (e.g., `"https://play.example.com"`). |
+| `enrolled_device_name` | string | `""` | Authoritative device name assigned during server enrollment and synced via `GET /api/devices/me`. |
+| `tier_override` | int | `0` | Optional server-assigned hardware tier override (`0` = auto-detect from device profile, `1–3` = override). |
+| `scope_retro` | bool | `true` | Server-assigned Retro Game Store scope (live-synced via `GET /api/devices/me`). |
+| `scope_streaming` | bool | `false` | Server-assigned PC Streaming scope (live-synced via `GET /api/devices/me`; preserved as `true` for pre-AIP configs with `servers[]`). |
 | `wake_api_base` | string | `""` | Base URL of an optional Companion API (e.g., `"https://stream.example.com"`). Leave empty (`""`) for **Direct Mode**. Also inherited by the Retro Game Store when `retro_api_base` is empty. |
 | `wake_token` | string | `""` | Bearer token for `wake_api_base`. **Recommended:** leave blank here and store the token in `<config_dir>/wake_token` (`chmod 600`). |
 | `retro_api_base` | string | `""` | Optional separate base URL for the `/api/retro/*` Game Store API (see [Retro Store API Spec](retro-store-api.md)). Leave empty (`""`) to inherit `wake_api_base`. |

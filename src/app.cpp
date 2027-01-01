@@ -62,6 +62,26 @@ const std::vector<std::vector<std::string>>& OskCharRows(bool compact) {
 
 App::App(const LaunchOptions& opts) : opts_(opts) {
   cfg_ = LoadAppConfig(opts_.config_path);
+  if (opts_.demo_mode && !opts_.demo_offline && cfg_.servers.empty()) {
+    ServerConfig s1;
+    s1.id = "pc1";
+    s1.label = "PC 1";
+    s1.vm_name = "gaming-pc-1";
+    s1.host = "stream.example.com";
+    s1.http_port = 47989;
+    s1.https_port = 47984;
+    s1.accent_rgb = 0x22D3EEu;
+    ServerConfig s2;
+    s2.id = "pc2";
+    s2.label = "PC 2";
+    s2.vm_name = "gaming-pc-2";
+    s2.host = "stream.example.com";
+    s2.http_port = 48009;
+    s2.https_port = 48004;
+    s2.accent_rgb = 0x34D399u;
+    cfg_.servers = {s1, s2};
+    cfg_.scope_streaming = true;
+  }
   if (!opts_.demo_streaming_mode.empty()) {
     cfg_.streaming_tab_mode = StreamingTabModeFromString(opts_.demo_streaming_mode);
   }
@@ -1149,6 +1169,10 @@ void App::TickEnrollmentAsync() {
       enroll_active_ = false;
       if (ApplyEnrollmentProvisioning(&cfg_, pr.provisioning, opts_.config_path)) {
         bg_autopair_attempted_.clear();
+        renderer_.SetBrandIconPath(cfg_.brand_icon_path);
+        if (window_) {
+          SDL_SetWindowTitle(window_, cfg_.app_title.empty() ? "KK Game Box" : cfg_.app_title.c_str());
+        }
         sync_->UpdateConfig(cfg_);
         if (store_) store_->UpdateConfig(cfg_, EffectiveHardwareTier(cfg_, device_));
         if (downloads_) downloads_->UpdateConfig(cfg_);
@@ -1156,6 +1180,7 @@ void App::TickEnrollmentAsync() {
         std::string dname = cfg_.enrolled_device_name.empty() ? "this console" : cfg_.enrolled_device_name;
         ui_.server_status_banner = "Enrolled as " + dname +
                                    (cfg_.scope_streaming ? " (Retro + Streaming)" : " (Retro Store)");
+        sync_->TriggerPolicySync();
         sync_->TriggerRefresh(/*include_apps=*/true);
       } else {
         ui_.enroll_failed = true;
@@ -1219,6 +1244,10 @@ void App::TickLeaveServerAsync() {
   // Always clear local credentials cleanly even if server was unreachable (user explicitly chose Leave)
   ClearEnrolledCredentials(&cfg_, opts_.config_path);
   bg_autopair_attempted_.clear();
+  renderer_.SetBrandIconPath(cfg_.brand_icon_path);
+  if (window_) {
+    SDL_SetWindowTitle(window_, cfg_.app_title.empty() ? "KK Game Box" : cfg_.app_title.c_str());
+  }
   sync_->UpdateConfig(cfg_);
   if (store_) store_->UpdateConfig(cfg_, EffectiveHardwareTier(cfg_, device_));
   if (downloads_) downloads_->UpdateConfig(cfg_);
@@ -3656,6 +3685,10 @@ int App::Run() {
     if (sync_->TakePendingDevicePolicy(&live_pol)) {
       if (live_pol.valid && ApplyDeviceSelfPolicy(&cfg_, live_pol, opts_.config_path)) {
         bg_autopair_attempted_.clear();
+        renderer_.SetBrandIconPath(cfg_.brand_icon_path);
+        if (window_) {
+          SDL_SetWindowTitle(window_, cfg_.app_title.empty() ? "KK Game Box" : cfg_.app_title.c_str());
+        }
         sync_->UpdateConfig(cfg_);
         if (store_) store_->UpdateConfig(cfg_, EffectiveHardwareTier(cfg_, device_));
         if (downloads_) downloads_->UpdateConfig(cfg_);

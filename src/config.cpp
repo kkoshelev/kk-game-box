@@ -562,6 +562,15 @@ bool ApplyDeviceSelfPolicy(AppConfig* cfg, const DeviceSelfPolicy& pol,
     cfg->host_label = pol.host_label;
     changed = true;
   }
+  if (pol.icon_url.empty()) {
+    if (!cfg->brand_icon_path.empty()) {
+      cfg->brand_icon_path.clear();
+      changed = true;
+    }
+  } else if (!pol.brand_icon_path.empty() && cfg->brand_icon_path != pol.brand_icon_path) {
+    cfg->brand_icon_path = pol.brand_icon_path;
+    changed = true;
+  }
   if (cfg->scope_retro != pol.scope_retro) {
     cfg->scope_retro = pol.scope_retro;
     changed = true;
@@ -618,7 +627,11 @@ bool ClearEnrolledCredentials(AppConfig* cfg, const std::string& config_path) {
   fs::remove(cfg->config_dir + "/retro_token", ec);
   fs::remove(cfg->cache_dir + "/catalog.json", ec);
   fs::remove(cfg->cache_dir + "/paired_servers.json", ec);
+  fs::remove_all(cfg->cache_dir + "/brand", ec);
 
+  cfg->app_title = "KK Game Box";
+  cfg->host_label = "Server";
+  cfg->brand_icon_path.clear();
   cfg->server_url.clear();
   cfg->enrolled_device_name.clear();
   cfg->wake_api_base.clear();
