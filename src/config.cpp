@@ -232,10 +232,13 @@ AppConfig LoadAppConfig(const std::string& config_path) {
       cfg.enrolled_device_name = j["enrolled_device_name"];
     if (j.contains("tier_override") && j["tier_override"].is_number_integer())
       cfg.tier_override = std::clamp(j["tier_override"].get<int>(), 0, 3);
+    bool has_scope_streaming_key = false;
     if (j.contains("scope_retro") && j["scope_retro"].is_boolean())
       cfg.scope_retro = j["scope_retro"];
-    if (j.contains("scope_streaming") && j["scope_streaming"].is_boolean())
+    if (j.contains("scope_streaming") && j["scope_streaming"].is_boolean()) {
       cfg.scope_streaming = j["scope_streaming"];
+      has_scope_streaming_key = true;
+    }
     if (j.contains("wake_api_base") && j["wake_api_base"].is_string())
       cfg.wake_api_base = j["wake_api_base"];
     if (j.contains("wake_token") && j["wake_token"].is_string())
@@ -284,6 +287,11 @@ AppConfig LoadAppConfig(const std::string& config_path) {
         sc.accent_rgb = sj.value("accent_rgb", (idx % 2 == 1) ? 0x22D3EEu : 0x34D399u);
         if (!sc.host.empty()) cfg.servers.push_back(sc);
       }
+    }
+    // Backward compatibility: pre-AIP config.json files have servers[] without an explicit
+    // "scope_streaming" key — preserve streaming access whenever servers are configured.
+    if (!has_scope_streaming_key && !cfg.servers.empty()) {
+      cfg.scope_streaming = true;
     }
   } catch (...) {
     // Keep safe defaults on malformed JSON
