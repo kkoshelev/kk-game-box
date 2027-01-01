@@ -797,6 +797,7 @@ HostWakeState SyncClient::PollWakeStatusSync(std::vector<ServerRuntimeState>* ou
     } else if (code == 403 || hs.aip_error_status == "PERMISSION_DENIED") {
       hs.streaming_forbidden = true;
       streaming_forbidden_latch_.store(true);
+      TriggerPolicySync();
     }
     hs.last_error = !hs.aip_error_message.empty()
                         ? hs.aip_error_message
@@ -1243,6 +1244,58 @@ bool SyncClient::LeaveServer(std::string* out_error) const {
     *out_error = !msg.empty() ? msg : (code ? ("HTTP " + std::to_string(code)) : "Server unreachable");
   }
   return false;
+}
+
+DeviceSelfPolicy SyncClient::FetchDeviceSelfSync() const {
+  DeviceSelfPolicy pol;
+  if (demo_mode_) return pol;
+  AppConfig cfg = CopyConfig();
+  std::string base = TrimTrailingSlash(EffectiveServerUrl(cfg));
+  std::string tok = EffectiveRetroToken(cfg);
+  if (base.empty() || tok.empty()) return pol;
+
+  std::string body;
+  long code = 0;
+  if (!HttpGet(base + "/api/devices/me", &body, &code, tok, false, 8)) {
+    if (code == 401) {
+      pol.revoked = true;
+    }
+    return pol;
+  }
+
+  EnrollmentProvisioning prov;
+  if (!ParseProvisioningJson(body, base, &prov)) {
+    return pol;
+  }
+  pol.valid = true;
+  pol.device_name = prov.device_name;
+  pol.server_url = prov.server_url.empty() ? base : prov.server_url;
+  pol.app_title = prov.app_title;
+  pol.host_label = prov.host_label;
+  pol.scope_retro = prov.scope_retro;
+  pol.scope_streaming = prov.scope_streaming;
+  pol.tier_override = prov.tier_override;
+  pol.retro_store_enabled = prov.retro_store_enabled;
+  pol.retro_api_base = prov.retro_api_base;
+  pol.wake_api_base = prov.wake_api_base;
+  pol.servers = std::move(prov.servers);
+  return pol;
+}
+
+void SyncClient::TriggerPolicySync() {
+  {
+    std::lock_guard<std::mutex> lk(wake_mu_);
+    policy_sync_requested_ = true;
+  }
+  wake_cv_.notify_one();
+}
+
+bool SyncClient::TakePendingDevicePolicy(DeviceSelfPolicy* out_policy) {
+  std::lock_guard<std::mutex> lk(policy_mu_);
+  if (!has_pending_policy_) return false;
+  if (out_policy) *out_policy = pending_policy_;
+  has_pending_policy_ = false;
+  return true;
 }
 
 bool SyncClient::FetchServerInfo(const AppConfig& cfg, const ServerConfig& srv,
@@ -1764,11 +1817,19 @@ void SyncClient::WorkerLoop() {
     PerformLocalSync();
   }
 
+  // Trigger an immediate policy sync right after boot once Wi-Fi is up.
+  {
+    std::lock_guard<std::mutex> lk(wake_mu_);
+    policy_sync_requested_ = true;
+  }
+
   while (running_.load()) {
     bool fetch_apps = false;
     bool explicit_refresh = false;
     bool tab_wake = false;
+    bool policy_explicit = false;
     int64_t last_stream_epoch = 0;
+    int64_t last_policy_epoch = 0;
     {
       std::unique_lock<std::mutex> lk(wake_mu_);
       while (running_.load() && paused_.load()) {
@@ -1776,9 +1837,10 @@ void SyncClient::WorkerLoop() {
       }
       if (!running_.load()) break;
 
-      if (!refresh_requested_ && !tab_sync_requested_) {
+      if (!refresh_requested_ && !tab_sync_requested_ && !policy_sync_requested_) {
         wake_cv_.wait_for(lk, std::chrono::seconds(kLocalTelemetryIntervalSecs), [&] {
-          return refresh_requested_ || tab_sync_requested_ || paused_.load() || !running_.load();
+          return refresh_requested_ || tab_sync_requested_ || policy_sync_requested_ ||
+                 paused_.load() || !running_.load();
         });
         if (!running_.load()) break;
         if (paused_.load()) continue;
@@ -1790,7 +1852,10 @@ void SyncClient::WorkerLoop() {
       refresh_apps_requested_ = false;
       tab_wake = tab_sync_requested_;
       tab_sync_requested_ = false;
+      policy_explicit = policy_sync_requested_;
+      policy_sync_requested_ = false;
       last_stream_epoch = last_streaming_sync_epoch_;
+      last_policy_epoch = last_policy_sync_epoch_;
     }
 
     if (paused_.load() || !running_.load()) continue;
@@ -1809,6 +1874,38 @@ void SyncClient::WorkerLoop() {
       PerformFullSync(/*fetch_apps=*/false, /*fresh_status=*/false);
     } else {
       PerformLocalSync();
+    }
+
+    // Live device policy sync (GET /api/devices/me) on boot, Wi-Fi reconnect, 403 reaction, or every 60s
+    bool wifi_up = false;
+    {
+      std::lock_guard<std::mutex> lk(snap_mu_);
+      wifi_up = snapshot_.wifi.connected;
+    }
+    bool policy_due = wifi_up && !token_revoked_latch_.load() &&
+                      (policy_explicit || last_policy_epoch == 0 ||
+                       (now_epoch - last_policy_epoch) >= kStreamingPollIntervalSecs);
+    if (policy_due) {
+      AppConfig cfg_now = CopyConfig();
+      if (!EffectiveServerUrl(cfg_now).empty() && !EffectiveRetroToken(cfg_now).empty()) {
+        DeviceSelfPolicy pol = FetchDeviceSelfSync();
+        {
+          std::lock_guard<std::mutex> lk(wake_mu_);
+          last_policy_sync_epoch_ = static_cast<int64_t>(std::time(nullptr));
+        }
+        if (pol.revoked) {
+          token_revoked_latch_.store(true);
+          std::lock_guard<std::mutex> lk(snap_mu_);
+          snapshot_.host.token_revoked = true;
+          snapshot_.host.auth_failed = true;
+          ++snapshot_.sync_seq;
+        }
+        if (pol.valid || pol.revoked) {
+          std::lock_guard<std::mutex> lk(policy_mu_);
+          pending_policy_ = std::move(pol);
+          has_pending_policy_ = true;
+        }
+      }
     }
   }
 }

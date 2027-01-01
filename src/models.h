@@ -186,6 +186,22 @@ struct EnrollmentPollResult {
   std::string error_message;
 };
 
+struct DeviceSelfPolicy {
+  bool valid = false;
+  bool revoked = false;
+  std::string device_name;
+  std::string server_url;
+  std::string app_title;
+  std::string host_label;
+  bool scope_retro = true;
+  bool scope_streaming = false;
+  int tier_override = 0;
+  bool retro_store_enabled = true;
+  std::string retro_api_base;
+  std::string wake_api_base;
+  std::vector<ServerConfig> servers;
+};
+
 struct WifiStatus {
   bool connected = false;
   std::string ssid;

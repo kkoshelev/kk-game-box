@@ -76,6 +76,11 @@ class SyncClient {
                                              const std::string& device_code);
   bool LeaveServer(std::string* out_error = nullptr) const;
 
+  // Query GET /api/devices/me for live server-managed scopes, name, tier, and allowed servers.
+  DeviceSelfPolicy FetchDeviceSelfSync() const;
+  void TriggerPolicySync();
+  bool TakePendingDevicePolicy(DeviceSelfPolicy* out_policy);
+
   SystemSnapshot GetSnapshot() const;
 
  private:
@@ -150,7 +155,12 @@ class SyncClient {
   bool refresh_requested_ = false;
   bool refresh_apps_requested_ = false;
   bool tab_sync_requested_ = false;
+  bool policy_sync_requested_ = false;
   int64_t last_streaming_sync_epoch_ = 0;
+  int64_t last_policy_sync_epoch_ = 0;
+  std::mutex policy_mu_;
+  bool has_pending_policy_ = false;
+  DeviceSelfPolicy pending_policy_;
   std::string streaming_apps_etag_;
   std::unordered_map<std::string, ServerApplistBackoff> applist_backoff_;
   std::unordered_map<std::string, int64_t> autopair_backoff_until_;

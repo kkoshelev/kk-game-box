@@ -27,6 +27,11 @@ bool ApplyEnrollmentProvisioning(AppConfig* cfg, const EnrollmentProvisioning& p
 // + config.json and deletes provision.json immediately (burn-after-read).
 bool IngestPendingProvisionFile(AppConfig* cfg, const std::string& config_path = "");
 
+// Applies live server policy from GET /api/devices/me to cfg. Returns true only when config changed
+// (and persists config.json atomically).
+bool ApplyDeviceSelfPolicy(AppConfig* cfg, const DeviceSelfPolicy& pol,
+                           const std::string& config_path = "");
+
 // Clears enrolled server tokens and server configuration locally and persists config.json.
 bool ClearEnrolledCredentials(AppConfig* cfg, const std::string& config_path = "");
 

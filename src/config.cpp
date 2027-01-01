@@ -529,6 +529,88 @@ bool IngestPendingProvisionFile(AppConfig* cfg, const std::string& config_path) 
   return ok;
 }
 
+bool ApplyDeviceSelfPolicy(AppConfig* cfg, const DeviceSelfPolicy& pol,
+                           const std::string& config_path) {
+  if (!cfg || !pol.valid) return false;
+
+  auto servers_equal = [](const std::vector<ServerConfig>& a, const std::vector<ServerConfig>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+      if (a[i].id != b[i].id || a[i].label != b[i].label || a[i].vm_name != b[i].vm_name ||
+          a[i].host != b[i].host || a[i].http_port != b[i].http_port ||
+          a[i].https_port != b[i].https_port) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  bool changed = false;
+  if (!pol.device_name.empty() && cfg->enrolled_device_name != pol.device_name) {
+    cfg->enrolled_device_name = pol.device_name;
+    changed = true;
+  }
+  if (!pol.server_url.empty() && cfg->server_url != pol.server_url) {
+    cfg->server_url = pol.server_url;
+    changed = true;
+  }
+  if (!pol.app_title.empty() && cfg->app_title != pol.app_title) {
+    cfg->app_title = pol.app_title;
+    changed = true;
+  }
+  if (!pol.host_label.empty() && cfg->host_label != pol.host_label) {
+    cfg->host_label = pol.host_label;
+    changed = true;
+  }
+  if (cfg->scope_retro != pol.scope_retro) {
+    cfg->scope_retro = pol.scope_retro;
+    changed = true;
+  }
+  bool was_streaming = cfg->scope_streaming;
+  if (cfg->scope_streaming != pol.scope_streaming) {
+    cfg->scope_streaming = pol.scope_streaming;
+    changed = true;
+  }
+  int clamped_tier = std::clamp(pol.tier_override, 0, 3);
+  if (cfg->tier_override != clamped_tier) {
+    cfg->tier_override = clamped_tier;
+    changed = true;
+  }
+  if (cfg->retro_store_enabled != pol.retro_store_enabled) {
+    cfg->retro_store_enabled = pol.retro_store_enabled;
+    changed = true;
+  }
+  if (cfg->retro_api_base != pol.retro_api_base) {
+    cfg->retro_api_base = pol.retro_api_base;
+    changed = true;
+  }
+  if (cfg->wake_api_base != pol.wake_api_base) {
+    cfg->wake_api_base = pol.wake_api_base;
+    changed = true;
+  }
+  if (!servers_equal(cfg->servers, pol.servers)) {
+    cfg->servers = pol.servers;
+    changed = true;
+  }
+  // If streaming was previously off/disabled and admin just granted streaming + servers,
+  // automatically restore streaming_tab_mode to Auto so the Streaming tab appears cleanly.
+  if (!was_streaming && cfg->scope_streaming && !cfg->servers.empty() &&
+      cfg->streaming_tab_mode == StreamingTabMode::AlwaysHide) {
+    cfg->streaming_tab_mode = StreamingTabMode::Auto;
+    changed = true;
+  }
+
+  if (changed) {
+    SaveAppConfig(*cfg, config_path);
+    std::fprintf(stderr,
+                 "[config] Synced live device policy: name='%s' retro=%d streaming=%d servers=%zu tier=%d\n",
+                 cfg->enrolled_device_name.c_str(), cfg->scope_retro ? 1 : 0,
+                 cfg->scope_streaming ? 1 : 0, cfg->servers.size(), cfg->tier_override);
+    std::fflush(stderr);
+  }
+  return changed;
+}
+
 bool ClearEnrolledCredentials(AppConfig* cfg, const std::string& config_path) {
   if (!cfg) return false;
   std::error_code ec;

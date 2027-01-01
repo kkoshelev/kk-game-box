@@ -1922,6 +1922,9 @@ void App::TickStoreAsync() {
         }
       }
     } else {
+      if (res.err.kind == StoreErrorKind::Forbidden || res.err.kind == StoreErrorKind::Unauthorized) {
+        sync_->TriggerPolicySync();
+      }
       ui_.store_error_badge = RetroStoreClient::FriendlyErrorBadge(res.err);
       ui_.store_error_title = RetroStoreClient::FriendlyErrorTitle(res.err);
       ui_.store_error_body = RetroStoreClient::FriendlyErrorBody(res.err);
@@ -3647,6 +3650,29 @@ int App::Run() {
     }
 
     SystemSnapshot snap = sync_->GetSnapshot();
+
+    // Apply live server-side device policy updates (GET /api/devices/me) seamlessly in the background
+    DeviceSelfPolicy live_pol;
+    if (sync_->TakePendingDevicePolicy(&live_pol)) {
+      if (live_pol.valid && ApplyDeviceSelfPolicy(&cfg_, live_pol, opts_.config_path)) {
+        bg_autopair_attempted_.clear();
+        sync_->UpdateConfig(cfg_);
+        if (store_) store_->UpdateConfig(cfg_, EffectiveHardwareTier(cfg_, device_));
+        if (downloads_) downloads_->UpdateConfig(cfg_);
+        if (!cfg_.scope_retro && ui_.store_open) {
+          ResetStorePreviewMedia();
+          ui_.store_open = false;
+          ui_.store_in_games = false;
+          ui_.store_error_title.clear();
+          ui_.store_error_body.clear();
+          ui_.store_error_badge.clear();
+        }
+        snap = sync_->GetSnapshot();
+        needs_redraw_ = true;
+      } else if (live_pol.revoked) {
+        needs_redraw_ = true;
+      }
+    }
 
     // If Streaming tab just became hidden (e.g. Wi-Fi dropped in Auto mode),
     // cleanly return focus to Retro and dismiss any streaming-only modals.
