@@ -125,4 +125,5 @@ cmake --build build -j
 - **Third-Party Components:** Bundled fonts (`Noto Sans`, SIL OFL 1.1) and linked libraries (`SDL2`, `libcurl`, `nlohmann/json`, optional `FFmpeg`) retain their original licenses — see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 - **Contributions:** Pull requests require signing the [Individual Contributor License Agreement (CLA)](CLA.md) — see [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Commercial / Alternative Licensing:** Contact the project owner for non-AGPL commercial or OEM licensing inquiries.
-- **Disclaimer:** All console and software names/trademarks belong to their respective owners. No copyrighted ROMs, BIOS files, or game assets are included in this repository.
+- **Security:** See [`SECURITY.md`](SECURITY.md) for deployment hardening notes and private vulnerability reporting.
+- **Disclaimer:** All console and software names/trademarks belong to their respective owners. No copyrighted ROMs, BIOS files, or commercial game assets are included in this repository — use KK Game Box strictly with your own legally obtained game backups, homebrew, and PC games.

@@ -3363,7 +3363,7 @@ int App::Run() {
   downloads_->Start();
 
   if (opts_.demo_mode) {
-    retro_.PopulateDemo();
+    retro_.PopulateDemo(opts_.demo_covers_dir);
     ui_.storage.total_bytes = 64ULL * 1024ULL * 1024ULL * 1024ULL;
     ui_.storage.free_bytes = 15247133900ULL;  // 14.2 GB
     ui_.storage.valid = true;
@@ -3479,14 +3479,14 @@ int App::Run() {
       for (size_t i = 0; i < retro_.Systems().size(); ++i) {
         if (retro_.Systems()[i].id == "snes") ui_.retro_sys_selected = static_cast<int>(i);
       }
-      ui_.retro_game_selected = 2;
+      ui_.retro_game_selected = 1;  // Chrono Quest
     } else if (opts_.demo_view == "retro-info") {
       ui_.active_tab = Tab::Retro;
       ui_.retro_in_games = true;
       for (size_t i = 0; i < retro_.Systems().size(); ++i) {
         if (retro_.Systems()[i].id == "snes") ui_.retro_sys_selected = static_cast<int>(i);
       }
-      ui_.retro_game_selected = 2;
+      ui_.retro_game_selected = 1;  // Chrono Quest
       ui_.modal = ModalType::RetroInfo;
     } else if (opts_.demo_view == "retro-store-ready") {
       cfg_.retro_api_base = "https://catalog.example.com";
@@ -3512,7 +3512,11 @@ int App::Run() {
       auto pg = store_->DemoGamesPage("psx", "");
       ui_.store_games = pg.games;
       ui_.store_games_total = 184;
-      ui_.store_game_selected = 3;
+      ui_.store_game_selected = 0;  // Apex Turismo
+      if (!opts_.demo_covers_dir.empty()) {
+        std::string art = opts_.demo_covers_dir + "/apex_turismo.jpg";
+        if (std::filesystem::exists(art)) ui_.store_preview_art_path = art;
+      }
       downloads_->PopulateDemoQueue();
       if (opts_.demo_view == "store-lowspace") {
         ui_.storage.free_bytes = 220ULL * 1024ULL * 1024ULL;

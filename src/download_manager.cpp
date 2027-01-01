@@ -1027,12 +1027,12 @@ void DownloadManager::PopulateDemoQueue() {
   items_.clear();
 
   DownloadItem d1;
-  d1.id = "psx/metal-gear-solid";
+  d1.id = "psx/iron-gear-ops";
   d1.system_id = "psx";
   d1.system_name = "PlayStation";
-  d1.game_id = "metal-gear-solid";
-  d1.title = "Metal Gear Solid";
-  d1.filename = "Metal Gear Solid.m3u";
+  d1.game_id = "iron-gear-ops";
+  d1.title = "Iron Gear Ops";
+  d1.filename = "Iron Gear Ops.m3u";
   d1.total_bytes = 684ULL * 1024ULL * 1024ULL;
   d1.downloaded_bytes = 424ULL * 1024ULL * 1024ULL;
   d1.speed_bps = 4.8 * 1024.0 * 1024.0;
@@ -1042,34 +1042,34 @@ void DownloadManager::PopulateDemoQueue() {
   items_.push_back(std::move(d1));
 
   DownloadItem d2;
-  d2.id = "psx/crash-warped";
+  d2.id = "psx/canyon-runner-warped";
   d2.system_id = "psx";
   d2.system_name = "PlayStation";
-  d2.game_id = "crash-warped";
-  d2.title = "Crash Bandicoot: Warped";
-  d2.filename = "Crash Bandicoot - Warped.chd";
+  d2.game_id = "canyon-runner-warped";
+  d2.title = "Canyon Runner: Warped";
+  d2.filename = "Canyon Runner - Warped.chd";
   d2.total_bytes = 212ULL * 1024ULL * 1024ULL;
   d2.status = DownloadStatus::Queued;
   items_.push_back(std::move(d2));
 
   DownloadItem d3;
-  d3.id = "psx/oddworld-abes";
+  d3.id = "psx/mudlands-escape";
   d3.system_id = "psx";
   d3.system_name = "PlayStation";
-  d3.game_id = "oddworld-abes";
-  d3.title = "Oddworld: Abe's Oddysee";
-  d3.filename = "Oddworld - Abes Oddysee.chd";
+  d3.game_id = "mudlands-escape";
+  d3.title = "Mudlands Escape";
+  d3.filename = "Mudlands Escape.chd";
   d3.total_bytes = 445ULL * 1024ULL * 1024ULL;
   d3.status = DownloadStatus::Queued;
   items_.push_back(std::move(d3));
 
   DownloadItem d4;
-  d4.id = "psx/chrono-cross";
+  d4.id = "psx/chrono-rift";
   d4.system_id = "psx";
   d4.system_name = "PlayStation";
-  d4.game_id = "chrono-cross";
-  d4.title = "Chrono Cross (Disc 1)";
-  d4.filename = "Chrono Cross.m3u";
+  d4.game_id = "chrono-rift";
+  d4.title = "Chrono Rift (Disc 1)";
+  d4.filename = "Chrono Rift.m3u";
   d4.total_bytes = 520ULL * 1024ULL * 1024ULL;
   d4.status = DownloadStatus::Failed;
   d4.error_msg = "Connection timed out";

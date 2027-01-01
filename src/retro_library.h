@@ -54,7 +54,7 @@ class RetroLibrary {
             bool force_rescan = false);
 
   // Populates realistic sample retro systems & games for --demo / --screenshot mode.
-  void PopulateDemo();
+  void PopulateDemo(const std::string& demo_covers_dir = "");
 
   const std::vector<RetroSystem>& Systems() const { return display_systems_; }
   // Unified systems list for local Retro UI: includes physical systems plus synthetic

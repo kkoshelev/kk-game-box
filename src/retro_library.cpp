@@ -1159,7 +1159,7 @@ void RetroLibrary::Load(const std::vector<std::string>& rom_roots,
   std::fflush(stderr);
 }
 
-void RetroLibrary::PopulateDemo() {
+void RetroLibrary::PopulateDemo(const std::string& demo_covers_dir) {
   demo_mode_ = true;
   physical_systems_.clear();
   favorites_.clear();
@@ -1187,36 +1187,36 @@ void RetroLibrary::PopulateDemo() {
 
   RetroSystem snes{"snes", "snes", "SNES", "Super Nintendo", "retroarch", "snes9x", "", "", 0xA855F7, false, {}};
   snes.games = {
-      make_game("snes", "SNES", "ActRaiser", "1991", "Platform", "1",
-                "Blend side-scrolling action combat with celestial town-building across six realms.",
+      make_game("snes", "SNES", "Aether Citadel", "1991", "Platform", "1",
+                "Blend side-scrolling action combat with celestial town-building across six mythic realms.",
                 false, 0),
-      make_game("snes", "SNES", "Castlevania IV", "1991", "Action", "1",
-                "Guide Simon Belmont with an eight-directional whip through Dracula's shifting castle.",
+      make_game("snes", "SNES", "Shadow Keep IV", "1991", "Action", "1",
+                "Battle through a haunted gothic fortress with eight-directional chain-blade combat.",
                 true, 1700000100),
       make_game("snes", "SNES", "Chrono Quest", "1995", "Action RPG", "1-2",
                 "Travel across forgotten eras in a classic 16-bit adventure spanning prehistory, "
                 "medieval kingdoms, and a ruined future. Features active turn-based battles, "
                 "team combo techs, and multiple endings shaped by your choices.",
                 true, 1700000500),
-      make_game("snes", "SNES", "Contra Force III", "1992", "Run & Gun", "1-2",
-                "Explosive 16-bit cooperative arcade action with dual-weapon loadouts and giant bosses.",
+      make_game("snes", "SNES", "Vanguard Force III", "1992", "Run & Gun", "1-2",
+                "Explosive 16-bit cooperative arcade action with dual-weapon loadouts and giant mechs.",
                 true, 0),
-      make_game("snes", "SNES", "Donkey Kong Country", "1994", "Platform", "1-2",
-                "Swing through jungles, mine carts, and sunken galleons to reclaim the banana hoard.",
+      make_game("snes", "SNES", "Emerald Cavern", "1994", "Platform", "1-2",
+                "Leap across lush jungle waterfalls, mine carts, and ancient temples to recover stolen relics.",
                 true, 1700000400),
-      make_game("snes", "SNES", "EarthBound", "1994", "RPG", "1",
-                "A quirky modern-day journey across suburban towns to stop an alien menace.",
+      make_game("snes", "SNES", "Suburban Starlight", "1994", "RPG", "1",
+                "A quirky modern-day journey across quiet towns to uncover an interstellar mystery.",
                 false, 0),
-      make_game("snes", "SNES", "F-Zero", "1990", "Racing", "1",
-                "High-speed futuristic anti-gravity racing across boosted Mode 7 circuits.",
+      make_game("snes", "SNES", "Hyper-Zero GP", "1990", "Racing", "1",
+                "High-speed futuristic anti-gravity racing across boosted neon circuits.",
                 false, 0),
-      make_game("snes", "SNES", "Final Fantasy VI", "1994", "RPG", "1-2",
-                "An ensemble cast rebels against a magitek empire in an unforgettable 16-bit epic.",
+      make_game("snes", "SNES", "Crystal Odyssey VI", "1994", "RPG", "1-2",
+                "An ensemble cast rebels against an arcane empire in an unforgettable 16-bit epic.",
                 true, 0),
-      make_game("snes", "SNES", "Mega Man X", "1993", "Action", "1",
-                "Dash, wall-jump, and upgrade armor capsules while hunting down Maverick reploids.",
+      make_game("snes", "SNES", "Starblade Wing", "1993", "Action", "1",
+                "Pilot an experimental delta starfighter through asteroid belts and orbital fortresses.",
                 true, 1700000200),
-      make_game("snes", "SNES", "Secret of Mana", "1993", "Action RPG", "1-3",
+      make_game("snes", "SNES", "Sanctuary of Mana", "1993", "Action RPG", "1-3",
                 "Real-time ring-menu combat and vibrant elemental magic for up to three adventurers.",
                 false, 0),
   };
@@ -1239,27 +1239,42 @@ void RetroLibrary::PopulateDemo() {
   // Give a few demo games realistic CD sizes so Manage Storage looks authentic
   for (auto& s : physical_systems_) {
     if (s.id == "dreamcast" && !s.games.empty()) {
-      s.games[0].title = "Sonic Adventure 2";
+      s.games[0].title = "Velocity Adventure 2";
       s.games[0].size_bytes = 540ULL * 1024ULL * 1024ULL;
     } else if (s.id == "n64" && !s.games.empty()) {
-      s.games[0].title = "Super Mario 64";
+      s.games[0].title = "Skyward 64";
       s.games[0].size_bytes = 64ULL * 1024ULL * 1024ULL;
     }
   }
-  RetroSystem psx{"psx", "psx", "PlayStation", "Sony PlayStation", "retroarch", "pcsx_rearmed", "", "", 0x38BDF8, false, {}};
+  RetroSystem psx{"psx", "psx", "PlayStation", "PlayStation", "retroarch", "pcsx_rearmed", "", "", 0x38BDF8, false, {}};
   psx.games = {
-      make_game("psx", "PlayStation", "Metal Gear Solid", "1998", "Stealth Action", "1",
-                "Infiltrate Shadow Moses Island as Solid Snake to stop rogue special forces unit FOXHOUND.",
+      make_game("psx", "PlayStation", "Iron Gear Ops", "1998", "Stealth Action", "1",
+                "Infiltrate a frozen arctic listening post solo to disable a rogue orbital weapons array.",
                 true, 1700000600, 684),
-      make_game("psx", "PlayStation", "Final Fantasy VII", "1997", "RPG", "1",
-                "Join Cloud Strife and AVALANCHE in Midgar to stop Shinra and Sephiroth.",
+      make_game("psx", "PlayStation", "Crystal Odyssey VII", "1997", "RPG", "1",
+                "Lead a band of skyship rebels across sprawling industrial cities and ancient ruins.",
                 false, 0, 518),
-      make_game("psx", "PlayStation", "Castlevania: Symphony of the Night", "1997", "Action RPG", "1",
-                "Explore Dracula's inverted gothic castle as Alucard.",
+      make_game("psx", "PlayStation", "Shadow Keep: Nocturne", "1997", "Action RPG", "1",
+                "Explore a sprawling inverted gothic citadel filled with secret chambers and relics.",
                 true, 0, 384),
   };
   physical_systems_.push_back(std::move(psx));
   physical_systems_.push_back(std::move(snes));
+
+  if (!demo_covers_dir.empty()) {
+    auto try_art = [&](const char* fname) -> std::string {
+      std::string p = demo_covers_dir + "/" + fname;
+      return fs::exists(p) ? p : "";
+    };
+    for (auto& sys : physical_systems_) {
+      for (auto& g : sys.games) {
+        if (g.title == "Chrono Quest") g.image_path = try_art("chrono_quest.jpg");
+        else if (g.title == "Emerald Cavern") g.image_path = try_art("emerald_cavern.jpg");
+        else if (g.title == "Starblade Wing") g.image_path = try_art("starblade_wing.jpg");
+        else if (g.title == "Iron Gear Ops") g.image_path = try_art("frostline_zero.jpg");
+      }
+    }
+  }
 
   for (const auto& sys : physical_systems_) {
     for (const auto& g : sys.games) {

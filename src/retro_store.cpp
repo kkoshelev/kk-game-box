@@ -1068,24 +1068,24 @@ StoreGamesPage RetroStoreClient::DemoGamesPage(const std::string& system_id,
   };
 
   std::vector<StoreGame> all = {
-      mk("castlevania-sotn", "Castlevania: Symphony of the Night", "Castlevania: Symphony of the Night.rom", 384, 1997,
-         "Action RPG", "1", "Explore Dracula's inverted gothic castle as Alucard in the genre-defining classic."),
-      mk("crash-warped", "Crash Bandicoot: Warped", "Crash Bandicoot - Warped.chd", 212, 1998,
-         "Platform", "1", "Time-traveling platforming action across medieval castles, Egypt, and futuristic cities."),
-      mk("ff7-disc1", "Final Fantasy VII (Disc 1)", "Final Fantasy VII.m3u", 518, 1997,
-         "RPG", "1", "Join Cloud Strife and AVALANCHE in Midgar to uncover Shinra's secrets and stop Sephiroth."),
-      mk("gran-turismo-2", "Gran Turismo 2", "Gran Turismo 2.chd", 610, 1999,
-         "Racing", "1-2", "Over 650 classic cars and 27 circuits in the landmark PlayStation racing simulator. Earn licenses, tune suspensions and gear ratios, and race through GT Mode."),
-      mk("metal-gear-solid", "Metal Gear Solid", "Metal Gear Solid.m3u", 684, 1998,
-         "Stealth Action", "1", "Infiltrate Shadow Moses Island as Solid Snake to stop rogue special forces unit FOXHOUND."),
-      mk("oddworld-abes", "Oddworld: Abe's Oddysee", "Oddworld - Abes Oddysee.chd", 445, 1997,
-         "Puzzle Platform", "1", "Lead Abe and fellow Mudokons to freedom across RuptureFarms using stealth and chants."),
-      mk("ridge-racer-4", "Ridge Racer Type 4", "Ridge Racer Type 4.chd", 392, 1998,
+      mk("apex-turismo", "Apex Turismo", "Apex Turismo.chd", 610, 1999,
+         "Racing", "1-2", "Over 200 prototype race cars and 27 coastal & mountain circuits. Earn racing licenses, tune suspensions and gear ratios, and climb the championship cups."),
+      mk("canyon-runner-warped", "Canyon Runner: Warped", "Canyon Runner - Warped.chd", 212, 1998,
+         "Platform", "1", "Time-traveling platforming action across medieval castles, desert temples, and futuristic cities."),
+      mk("coastal-drift-4", "Coastal Drift Type 4", "Coastal Drift Type 4.chd", 392, 1998,
          "Racing", "1-2", "High-speed arcade drifting with iconic late-90s visual style and electronic soundtrack."),
-      mk("spyro-3", "Spyro: Year of the Dragon", "Chrono Quest.rom", 348, 2000,
-         "Platform", "1", "Glide, flame, and explore vibrant worlds with Spyro to recover stolen dragon eggs."),
-      mk("tekken-3", "Tekken 3", "Tekken 3.chd", 462, 1998,
-         "Fighting", "1-2", "Fluid 60 FPS 3D arcade martial arts with a legendary roster of fighters and modes."),
+      mk("crystal-odyssey-7", "Crystal Odyssey VII (Disc 1)", "Crystal Odyssey VII.m3u", 518, 1997,
+         "RPG", "1", "Lead a band of skyship rebels across sprawling industrial cities and ancient ruins."),
+      mk("ember-dragon", "Ember Dragon: Skyfall", "Chrono Quest.rom", 348, 2000,
+         "Platform", "1", "Glide, explore, and soar across vibrant floating islands to recover stolen crystal eggs."),
+      mk("iron-fist-3", "Iron Fist Arena 3", "Iron Fist Arena 3.chd", 462, 1998,
+         "Fighting", "1-2", "Fluid 60 FPS 3D arcade martial arts with a diverse roster of fighters and tournament modes."),
+      mk("iron-gear-ops", "Iron Gear Ops", "Iron Gear Ops.m3u", 684, 1998,
+         "Stealth Action", "1", "Infiltrate a frozen arctic listening post solo to disable a rogue orbital weapons array."),
+      mk("mudlands-escape", "Mudlands Escape", "Mudlands Escape.chd", 445, 1997,
+         "Puzzle Platform", "1", "Guide fellow workers to freedom across towering clockwork factories using stealth and puzzles."),
+      mk("shadow-keep-nocturne", "Shadow Keep: Nocturne", "Shadow Keep: Nocturne.rom", 384, 1997,
+         "Action RPG", "1", "Explore a sprawling inverted gothic citadel filled with secret chambers and relics."),
   };
 
   std::string qlow = search_query;
@@ -1101,7 +1101,7 @@ StoreGamesPage RetroStoreClient::DemoGamesPage(const std::string& system_id,
     page.games.push_back(std::move(g));
   }
   page.total_size = static_cast<int>(page.games.size());
-  page.letter_index = {{"C", 0, 2}, {"F", 2, 1}, {"G", 3, 1}, {"M", 4, 1}, {"O", 5, 1}, {"R", 6, 1}, {"S", 7, 1}, {"T", 8, 1}};
+  page.letter_index = {{"A", 0, 1}, {"C", 1, 3}, {"E", 4, 1}, {"I", 5, 2}, {"M", 7, 1}, {"S", 8, 1}};
   return page;
 }
 

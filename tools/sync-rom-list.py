@@ -8,14 +8,14 @@ Copies ONLY the games listed in --rom-list from a master ROM collection
 Supported --rom-list formats:
   1) Plain text (.txt / .list):
        # Comments and blank lines ignored
-       snes/Super Mario World.sfc
-       gba/Metroid - Zero Mission.gba
+       snes/Chrono Quest.sfc
+       gba/Aether Fusion.gba
   2) JSON (.json):
-       - {"games": ["snes/Super Mario World.sfc", ...]}
-       - {"games": [{"system": "snes", "file": "Super Mario World.sfc"}, ...]}
-       - {"snes": ["Super Mario World.sfc", ...], "gba": [...]}
-       - {"snes": [{"dest_fname": "Super Mario World.sfc", ...}]}  # manifest.json subset
-       - ["snes/Super Mario World.sfc", ...]
+       - {"games": ["snes/Chrono Quest.sfc", ...]}
+       - {"games": [{"system": "snes", "file": "Chrono Quest.sfc"}, ...]}
+       - {"snes": ["Chrono Quest.sfc", ...], "gba": [...]}
+       - {"snes": [{"dest_fname": "Chrono Quest.sfc", ...}]}  # manifest.json subset
+       - ["snes/Chrono Quest.sfc", ...]
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ MEDIA_TAGS = (
 @dataclass(frozen=True)
 class RomSelection:
     system: str
-    rel_rom: str  # relative path inside <master>/<system>/, e.g. "Super Mario World.sfc"
+    rel_rom: str  # relative path inside <master>/<system>/, e.g. "Chrono Quest.sfc"
 
 
 def norm_rel(p: str) -> str:

@@ -2797,7 +2797,7 @@ void UiRenderer::RenderStoreSearchModal(const UiState& ui) {
   int bx = ix, by = my + 48, bh = 42;
   gfx_.DrawRoundedBox(bx, by, iw, bh, 10.0f, kBgCanvas, 255, 1.5f, kSky, 255);
   if (ui.store_search_draft.empty()) {
-    DrawText(font_body_, "Type game title (e.g. Metroid, Zelda, Mario)...",
+    DrawText(font_body_, "Type game title to search...",
              bx + 14, by + (bh - TTF_FontHeight(font_body_)) / 2, kTextDim, 255, iw - 28);
   } else {
     DrawText(font_h2_, ui.store_search_draft + "_",

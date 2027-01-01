@@ -51,7 +51,7 @@ Lists all streaming servers visible to the calling device (already filtered to `
       "pausedApp": false,
       "pausedSecs": 0,
       "pauseTimeoutSecs": 300,
-      "runningApp": {"appId": "14829103", "title": "Hades II"},
+      "runningApp": {"appId": "14829103", "title": "Crimson Horizon"},
       "nativeLaunchUri": "moonlight://stream.example.com:47989",
       "capabilities": {
         "canWake": true,

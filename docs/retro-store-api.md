@@ -91,7 +91,7 @@ Unified paginated browse, filter, and search endpoint designed to scale smoothly
 - **Query parameters:**
   - `filter` *(optional, `AND`-combined subset)*:
     - `min_tier<=2` — hardware capability filter
-    - `title:"metroid"` — case-insensitive title search (FTS5 prefix/substring match recommended)
+    - `title:"chrono"` — case-insensitive title search (FTS5 prefix/substring match recommended)
     - `genre="RPG"` — exact genre match
     - `letter="M"` — starting character (`A`–`Z` or `#`)
   - `order_by` *(optional)*: `title asc` *(default)* | `release_year desc` | `size_bytes desc` | `size_bytes asc`
@@ -105,17 +105,17 @@ Unified paginated browse, filter, and search endpoint designed to scale smoothly
 {
   "games": [
     {
-      "name": "systems/psx/games/metal-gear-solid",
-      "gameId": "metal-gear-solid",
+      "name": "systems/psx/games/iron-gear-ops",
+      "gameId": "iron-gear-ops",
       "systemId": "psx",
-      "title": "Metal Gear Solid",
-      "filename": "Metal Gear Solid (USA).chd",
+      "title": "Iron Gear Ops",
+      "filename": "Iron Gear Ops (USA).chd",
       "sizeBytes": 717225984,
       "minTier": 1,
       "releaseYear": 1998,
       "genre": "Stealth Action",
       "players": "1",
-      "boxartUri": "/api/retro/systems/psx/media/images/metal-gear-solid.jpg",
+      "boxartUri": "/api/retro/systems/psx/media/images/iron-gear-ops.jpg",
       "hasVideo": true
     }
   ],
@@ -141,21 +141,21 @@ Returns full metadata (`view=FULL` default) for a single highlighted or queued g
 - **Response (`200 OK`):**
 ```json
 {
-  "name": "systems/psx/games/metal-gear-solid",
-  "gameId": "metal-gear-solid",
+  "name": "systems/psx/games/iron-gear-ops",
+  "gameId": "iron-gear-ops",
   "systemId": "psx",
-  "title": "Metal Gear Solid",
-  "filename": "Metal Gear Solid (USA).chd",
+  "title": "Iron Gear Ops",
+  "filename": "Iron Gear Ops (USA).chd",
   "sizeBytes": 717225984,
   "sha256": "a1b2c3...",
   "minTier": 1,
   "releaseYear": 1998,
   "genre": "Stealth Action",
   "players": "1",
-  "description": "Infiltrate Shadow Moses Island as Solid Snake...",
-  "boxartUri": "/api/retro/systems/psx/media/images/metal-gear-solid.jpg",
-  "videoUri": "/api/retro/systems/psx/media/videos/metal-gear-solid.mp4",
-  "downloadUri": "/api/retro/systems/psx/games/metal-gear-solid:download",
+  "description": "Infiltrate a frozen arctic listening post solo...",
+  "boxartUri": "/api/retro/systems/psx/media/images/iron-gear-ops.jpg",
+  "videoUri": "/api/retro/systems/psx/media/videos/iron-gear-ops.mp4",
+  "downloadUri": "/api/retro/systems/psx/games/iron-gear-ops:download",
   "files": []
 }
 ```
