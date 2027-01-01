@@ -1,6 +1,6 @@
 {
   "app_title": "KK Game Box",
-  "host_label": "Gaming Host",
+  "host_label": "Server",
   "brand_icon_path": "",
   "config_dir": "/storage/.config/kk-game-box",
   "cache_dir": "/storage/.cache/kk-game-box",
@@ -17,6 +17,11 @@
   "retro_video_previews": true,
   "retro_video_muted": false,
   "download_storage_mode": "auto",
+  "server_url": "",
+  "enrolled_device_name": "",
+  "tier_override": 0,
+  "scope_retro": true,
+  "scope_streaming": false,
   "wake_api_base": "",
   "wake_token": "",
   "retro_api_base": "",
@@ -29,26 +34,5 @@
   "target_fps": 60,
   "show_stats_hud": false,
   "show_launch_osd": true,
-  "servers": [
-    {
-      "id": "pc1",
-      "label": "PC 1",
-      "vm_name": "gaming-pc-1",
-      "host": "192.168.1.50",
-      "http_port": 47989,
-      "https_port": 47984,
-      "mac": "AA:BB:CC:DD:EE:01",
-      "accent_rgb": 2282478
-    },
-    {
-      "id": "pc2",
-      "label": "PC 2",
-      "vm_name": "gaming-pc-2",
-      "host": "192.168.1.51",
-      "http_port": 48009,
-      "https_port": 48004,
-      "mac": "AA:BB:CC:DD:EE:02",
-      "accent_rgb": 3462041
-    }
-  ]
+  "servers": []
 }

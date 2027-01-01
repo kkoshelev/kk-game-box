@@ -1,4 +1,0 @@
-# Format: device_name:random_bearer_token (chmod 600, hot-reloaded on change)
-# Generate tokens with: openssl rand -hex 24
-rg503-livingroom:REPLACE_WITH_RANDOM_HEX_TOKEN
-rg351v-guest:REPLACE_WITH_ANOTHER_RANDOM_HEX_TOKEN

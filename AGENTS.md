@@ -8,19 +8,19 @@ Read this file first, then open only the specific reference docs needed for the 
 
 ## 0. Interactive Onboarding Interview (Start Here With a New User)
 
-When a user asks you to set up **KK Game Box** for their setup, ask these concise questions upfront (skip any they already answered) before generating configs or building:
+When a user asks you to set up **KK Game Box** for their handheld(s), ask these concise questions upfront (skip any they already answered) before building or flashing:
 
-1. **Handheld(s) & OS:** Which handheld model(s) (e.g., Anbernic RG503, RG353P, RG351V, or another Linux handheld) and OS (ROCKNIX, ArkOS, generic Linux)?
-2. **Streaming Host(s):** How many PCs or VMs, what software each runs (stock **Sunshine** vs. **Apollo/Vibepollo**), and their LAN IPs (or WAN DDNS hostname + port offsets)?
-3. **Wake & Access Scope:** LAN-only (**Tier 0 Direct Mode** + optional MAC for LAN WoL) or remote WAN wake / authoritative Vibepollo multi-client status (**Tier 1 Companion API** on a Pi/NAS/Docker host, or **Tier 2** existing VM manager)?
-4. **Who Will Use the Console?** Personal handheld (can pre-save home Wi-Fi + SSH key) vs. friend/guest handheld (omit home Wi-Fi & SSH key; issue per-console Moonlight cert + revocable token)?
-5. **Custom Branding (Optional):** Keep default `KK Game Box` title & handheld icon, or supply a custom `app_title`, `host_label`, and PNG `brand_icon_path`?
+1. **Handheld(s) & OS:** Which handheld model(s) (e.g., Anbernic RG503, RG353P, RG351V, ODROID-Go Super, or another Linux handheld) and OS (ROCKNIX or generic Linux)?
+2. **Usage Mode:**
+   - **Standalone Offline Browser** — local classic games only, zero server or account needed.
+   - **Connected to [`kk-game-server`](https://github.com/kkoshelev/kk-game-server)** — unlocks on-device Retro Game Store downloads, PC game streaming with zero-touch Moonlight auto-pairing, and server-controlled branding/permissions.
+3. **Provisioning Style (if using `kk-game-server`):**
+   - **On-device 1-link QR enrollment** *(recommended for friends/family & clean images)* — flash a generic image with zero secrets, connect Wi-Fi on the handheld, press `(X) Connect Server`, enter the server URL, and approve the code in Web Admin.
+   - **Pre-staged fleet SD burn** *(convenient for your own handhelds)* — use `tools/burn-sd.sh --enroll-server` / `--fleet` or unzip Web Admin's `kk-provision.zip` onto the `ROCKNIX` boot partition (plus optional home Wi-Fi `.nmconnection`, SSH key, and showcase ROMs).
 
 Then:
-- Generate `config.json` and validate it against `docs/config.schema.json`.
-- Walk the user through generating the private files listed in `docs/secrets-and-provisioning.md` (keeping all secrets strictly outside Git!).
-- If Tier 1 is needed, deploy `examples/companion-api/` per `docs/companion-server.md` and run its 3 `curl` verification checks (`401`, `200`, `403`).
-- Build or cross-compile `kk-game-box` (Section 5 / `docs/rocknix-integration.md`) and burn + provision the SD card with `tools/burn-sd.sh` (single-pass Linux burn, FAT32 provisioning, offline `STORAGE` expansion & boot-card ROM sync) or `tools/provision-sd.sh` (cross-platform FAT32 drop-in).
+- Keep all generated/pre-staged configs valid against `docs/config.schema.json` and all secrets strictly outside Git (`docs/secrets-and-provisioning.md`).
+- Build or cross-compile `kk-game-box` (Section 5 / `docs/rocknix-integration.md`) and flash/provision the SD card with `tools/burn-sd.sh` or `tools/provision-sd.sh`.
 
 ---
 
@@ -45,24 +45,20 @@ Then:
 | `src/app.{h,cpp}` | Main loop, input state machine, bidirectional Retro ↔ Store focus & cursor preservation, debounced Store media/video loading, download promotion, `CLOCK_BOOTTIME` suspend/wake detection, async switch/quit/wake & Retro launch flows |
 | `scripts/kk-game-box-session.sh` | Session supervisor loop: runs `kk-game-box`; exit `42` runs `retro_command` (EmulationStation Advanced Mode) and loops back on exit |
 | `assets/` | Bundled `NotoSans-{Regular,Bold}.ttf`, generic `logo-icon.png`, and unbranded 3D studio hardware renders in `assets/systems/*.jpg` |
-| `config.example.json` | Annotated starter config (validated by `docs/config.schema.json`) |
-| `examples/companion-api/` | Zero-dependency Python + Dockerfile reference Companion API (bare-metal LAN WoL + Sunshine/Apollo/Vibepollo Admin API bridge) |
-| `tools/burn-sd.sh` | Single-pass Linux SD card flasher: burns `.img.gz`, stages FAT32 `/kk-provision/`, expands `STORAGE` offline (removing `.please_resize_me` without creating `.config`/`.cache`), and pre-populates `/storage/games-internal/roms/` |
+| `config.example.json` | Clean standalone starter config (validated by `docs/config.schema.json`) |
+| `tools/burn-sd.sh` | Single-pass Linux SD card flasher: burns `.img.gz`, optionally mints a `kk-game-server` `provision.json` (`--enroll-server` / `--fleet`), stages FAT32 `/kk-provision/`, expands `STORAGE` offline (removing `.please_resize_me` without creating `.config`/`.cache`), and pre-populates `/storage/games-internal/roms/` |
 | `tools/dev-deploy.sh` | Fast Loop A out-of-tree cross-compile (`RK3566`/`RK3326` via cached ROCKNIX toolchain + sysroot `pkg-config`), strip, atomic SSH hot-deploy (`/storage/dev/kk-game-box` + `essway.service.d/99-kk-bin.conf`), live `essway` verification, and `--revert` cleanup |
 | `tools/provision-sd.sh` | Reusable SD card provisioning script (config, custom brand icon, Moonlight certs, optional wake token & Wi-Fi) |
 | `tools/sync-rom-list.py` | Syncs a selected list of retro ROMs + scraped box art/videos + filtered `gamelist.xml` + optional BIOS into `/storage/games-internal/roms/` (local mount or SSH) |
 
 ---
 
-## 2. Deployment Architecture Decision Tree
+## 2. Operating Modes
 
-Do **not** assume the user runs Proxmox, VMs, or a reverse proxy. Pick the simplest tier that matches their environment:
-
-| Tier | User's Setup | What to Configure |
+| Mode | Description | Configuration |
 | :--- | :--- | :--- |
-| **Tier 0 — Direct Mode (Default)** | 1+ bare-metal Windows/Linux PCs on LAN (or port-forwarded WAN) running **Sunshine** or **Apollo/Vibepollo**, no extra server | Leave `wake_api.base_url` empty (`""`). Set `servers[]` (`host`, `http_port`, `https_port`, optional `mac` for direct LAN WoL from the handheld). |
-| **Tier 1 — Lightweight Companion API** | Bare-metal PC(s) that sleep/wake over WAN, **or** **Vibepollo/Apollo** multi-client hosts where authoritative `busy`/`paused`/`appName` + remote close are desired | Deploy `examples/companion-api/` on any always-on device on the same LAN (Raspberry Pi, NAS, router, mini-PC, Docker). Set `wake_api.base_url` + per-device Bearer token. See [docs/companion-server.md](docs/companion-server.md) and [docs/api-spec.md](docs/api-spec.md). |
-| **Tier 2 — Custom Hypervisor / Homelab Backend** | User already manages GPU VMs (Proxmox, Unraid, ESXi, libvirt) behind NGINX/Traefik/Caddy | Implement the 3-endpoint contract in [docs/api-spec.md](docs/api-spec.md) in their existing power/admin service. Never expose private admin endpoints or non-streaming VMs to handheld tokens. |
+| **Standalone (Default)** | Pure offline retro game browser & launcher (simpler alternative to EmulationStation on ROCKNIX). Zero server, account, or secrets required. | Default empty `server_url` / `servers: []`. `Streaming` tab stays hidden; `(X) Connect Server` offers optional enrollment anytime. |
+| **Connected to `kk-game-server`** | Full online experience: hardware-filtered Retro Game Store downloads, PC game streaming with zero-touch `:pairClient` auto-pairing, live `GET /api/devices/me` policy/scope sync, and server-controlled branding (`appTitle`, `hostLabel`, `iconUrl`). | Enrolls via on-device RFC 8628 QR code (`Settings → Server & Account`) or pre-staged `provision.json` (`burn-sd.sh --enroll-server` / Web Admin `kk-provision.zip`). See [docs/api-spec.md](docs/api-spec.md) and [`kk-game-server`](https://github.com/kkoshelev/kk-game-server). |
 
 ---
 
@@ -84,8 +80,7 @@ These were discovered and verified on real hardware; preserve them whenever modi
    - `StreamRunner::Start()` MUST keep isolating the child `moonlight-embedded` process (`XDG_CONFIG_HOME` & `HOME` -> `/run/kk-game-box/empty-xdg`, passing `-keydir` and `-mapping` explicitly), and `moonlight.conf` should leave `quitappafter` commented out. Otherwise `Apply & Resume` and Sleep kill the running PC game instead of resuming it.
 2. **Vibepollo / Apollo Multi-Client `/serverinfo` Quirk:**
    - Vibepollo intentionally reports `<currentgame>0</currentgame>` and `SUNSHINE_SERVER_FREE` on `/serverinfo` (both HTTP and HTTPS) so multiple clients can connect concurrently.
-   - In **Companion API Mode** (`wake_api.base_url` set), `/status[?fresh=1]` is authoritative for `busy`, `paused_app`, `paused_secs`, and `appName` — `FetchServerInfo()` MUST NOT wipe those fields when `<currentgame>0</currentgame>`.
-   - In **Direct Mode** (`wake_api.base_url` empty), stock Sunshine returns real `<currentgame>` on `/serverinfo`, so `FetchServerInfo()` uses it directly.
+   - `GET /api/streaming/servers[?fresh=true]` from `kk-game-server` is authoritative for `busy`, `paused_app`, `paused_secs`, and `runningApp` — `FetchServerInfo()` MUST NOT wipe those fields when `<currentgame>0</currentgame>`.
 3. **Avoid Hammering Vibepollo HTTPS `:47984` (Pause While Streaming + Per-Server Backoff):**
    - Opening periodic mTLS connections to `:47984` while streaming or across sleep can trigger upstream NVHTTPS hangs / `CLOSE_WAIT` accumulation.
    - `SyncClient::SetPaused(true)` MUST pause background worker polling during active `moonlight-embedded` streaming (RAII guard across `RunStreamingSessionLoop()`).
@@ -142,7 +137,7 @@ PROJECT=ROCKNIX DEVICE=RK3566 ARCH=aarch64 ./scripts/build kk-game-box
 
 ### Pre-Release Hygiene & Hardware Verification Strategy
 Before committing, rebuilding an OS image, or publishing changes to `kk-game-box`, enforce these gates:
-- **Code & privacy hygiene:** Zero compiler warnings in native CMake Release build; zero hardcoded personal domains, hostnames, tokens, Wi-Fi SSIDs, or private assets in `src/`, `assets/`, `docs/`, `examples/`, or `config.example.json`; `config.example.json` validates against `docs/config.schema.json`; both **Direct Mode** (`wake_api.base_url == ""`) and **Companion API Mode** work cleanly.
+- **Code & privacy hygiene:** Zero compiler warnings in native CMake Release build; zero hardcoded personal domains, hostnames, tokens, Wi-Fi SSIDs, or private assets in `src/`, `assets/`, `docs/`, or `config.example.json`; `config.example.json` validates against `docs/config.schema.json`; both **Standalone offline mode** and **`kk-game-server` connected mode** work cleanly.
 - **OS-first separation:** Never add device-specific controller/audio/hardware hacks to `kk-game-box` C++ or prebake — put them in OS quirks/DTS (`docs/rocknix-integration.md`).
 - **Proactive consumer audit:** Before changing shared OS controller/audio configs (`gamecontrollerdb.txt`, ALSA UCM, `input_sense`), audit every consumer (`kk-game-box`, `moonlight-embedded`, `RetroArch`, standalone emulators like `PPSSPP`/`DraStic`/`OpenBOR`, `EmulationStation`) and sibling handhelds sharing the same GUID/DTSI.
 - **Live 4-way hardware check + clean-boot gate:** Verify all 4 paths (Frontend, RetroArch, standalone emulators, Moonlight streaming) plus clean-boot audio/volume/brightness/sleep-wake live on hardware before repacking an image via targeted `./scripts/clean <pkg>` + `./scripts/image mkimage` (never full `make <DEVICE>` on warm caches), then confirm on a fresh cold boot after flashing.

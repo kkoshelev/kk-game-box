@@ -8,9 +8,9 @@ This guide shows what **KK Game Box** looks like in daily use (using real screen
 
 ---
 
-## Story 1 — Instant Offline Boot & Native Retro Games (`Retro`)
+## Story 1 — Standalone Mode: Instant Offline Boot & Native Retro Games (`Retro`)
 
-Power on the handheld and it lands straight in **`Retro`** in under a second — no Wi-Fi required — scanning local ROMs from **both** your TF2 game card (`/storage/roms`) and optional boot-card internal storage (`/storage/games-internal/roms`).
+Out of the box (with **no server required**), **KK Game Box** works like a clean, simplified EmulationStation: power on the handheld and it lands straight in **`Retro`** in under a second — no Wi-Fi required — scanning local ROMs from **both** your TF2 game card (`/storage/roms`) and optional boot-card internal storage (`/storage/games-internal/roms`).
 
 ### System Picker (`Last Played` → `Favorites` → A–Z)
 Only populated systems appear. Each card pairs an unbranded 3D studio hardware render with ROCKNIX's crisp pure-white vector console logo — softly faded on unselected cards and popping into natural studio color + gold glow when highlighted:
@@ -35,9 +35,9 @@ Inside any system, press **`(A)`** to launch immediately via ROCKNIX's default c
 
 ---
 
-## Story 2 — Online Retro Game Store, Background Downloads & Storage Management
+## Story 2 — With `kk-game-server`: Online Retro Game Store, Downloads & Storage Management
 
-When Wi-Fi is connected and a self-hosted `/api/retro/*` catalog is configured (either inheriting `wake_api_base` or via `retro_api_base`), a cool-blue **`(X) Game Store`** pill appears in **`Retro`** (and **`SELECT`** inside any local system's game list jumps directly into that platform's Store games!).
+Once connected to a self-hosted **[`kk-game-server`](https://github.com/kkoshelev/kk-game-server)** (via **`(X) Connect Server`** + QR code), a cool-blue **`(X) Game Store`** pill appears in **`Retro`** (and **`SELECT`** inside any local system's game list jumps directly into that platform's Store games!).
 
 ### A. Entering Game Store (Hardware-Filtered & Emulator-Verified)
 - **Zero frustration:** The Store automatically filters platforms by your handheld's **hardware tier** (`Tier 1` on RK3326 handhelds like RG351V / ODROID-Go Super; `Tier 2` on RK3566 handhelds like RG503 / RG353P) **and** verifies installed emulators/cores in `es_systems.cfg`, so unplayable platforms never appear.
@@ -91,9 +91,9 @@ Inside any Store system (or global cross-system search via **`SELECT`**):
 
 ---
 
-## Story 3 — Seamless PC Game Streaming When Online (`Streaming`)
+## Story 3 — With `kk-game-server`: Seamless PC Game Streaming (`Streaming`)
 
-As soon as Wi-Fi connects (with at least one streaming PC configured), the **`Streaming`** tab appears cleanly between `Retro` and `Settings` (`Retro · Streaming · Settings · Help`) and syncs your unified PC game library + portrait box art in the background (or anytime you press **`(Y) Refresh`**).
+When your handheld has PC Streaming enabled on **`kk-game-server`** and Wi-Fi is connected, the **`Streaming`** tab appears cleanly between `Retro` and `Settings` (`Retro · Streaming · Settings · Help`). **KK Game Box** automatically pairs Moonlight with your assigned PCs/VMs in the background and syncs your unified PC game library + portrait box art (or anytime you press **`(Y) Refresh`**).
 
 - **Normal card (`PC 1` badge):** Ready to launch immediately with **`(A)`**.
 - **Emerald `RUNNING • PC 2` ribbon:** This exact game is currently running — press **`(A)`** to resume instantly, or **`(X)`** to quit it cleanly right from the library.
@@ -172,7 +172,7 @@ Full EmulationStation remains installed for power users, safely tucked behind **
 ## Story 5 — Auto-Waking a Sleeping Host & Switching Games on a Busy Server
 
 ### Waking a Sleeping PC / Server
-If your gaming PC or VM host is asleep/powered off, pressing **`(A)`** on any cached game automatically sends a wake request (LAN Wake-on-LAN in Direct Mode, or remote wake via the optional Companion API), displays live progress + the hotkey reminder, and launches the game automatically as soon as the host comes online:
+If your gaming PC or VM host is asleep/powered off, pressing **`(A)`** on any cached game automatically sends a wake request through **`kk-game-server`**, displays live progress + the hotkey reminder, and launches the game automatically as soon as the host comes online:
 
 ![Waking Host Modal](images/wide-waking.png)
 

@@ -123,7 +123,7 @@
     "wake_api_base": {
       "type": "string",
       "default": "",
-      "description": "Optional base URL of a Companion Wake/Control API (e.g. 'https://stream.example.com'). Leave empty for Direct Mode."
+      "description": "Base URL of the enrolled kk-game-server instance (e.g. 'https://play.example.com'). Populated automatically on enrollment; empty in Standalone mode."
     },
     "wake_token": {
       "type": "string",
@@ -223,7 +223,7 @@
           "mac": {
             "type": "string",
             "default": "",
-            "description": "Optional MAC address ('AA:BB:CC:DD:EE:FF') for direct LAN Wake-on-LAN in Direct Mode."
+            "description": "Optional MAC address ('AA:BB:CC:DD:EE:FF') if provided by the server."
           },
           "accent_rgb": {
             "type": "integer",

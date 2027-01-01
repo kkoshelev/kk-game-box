@@ -35,10 +35,10 @@ See [config.example.json](../config.example.json) for a ready-to-edit template, 
 | `tier_override` | int | `0` | Optional server-assigned hardware tier override (`0` = auto-detect from device profile, `1–3` = override). |
 | `scope_retro` | bool | `true` | Server-assigned Retro Game Store scope (live-synced via `GET /api/devices/me`). |
 | `scope_streaming` | bool | `false` | Server-assigned PC Streaming scope (live-synced via `GET /api/devices/me`; preserved as `true` for pre-AIP configs with `servers[]`). |
-| `wake_api_base` | string | `""` | Base URL of an optional Companion API (e.g., `"https://stream.example.com"`). Leave empty (`""`) for **Direct Mode**. Also inherited by the Retro Game Store when `retro_api_base` is empty. |
-| `wake_token` | string | `""` | Bearer token for `wake_api_base`. **Recommended:** leave blank here and store the token in `<config_dir>/wake_token` (`chmod 600`). |
-| `retro_api_base` | string | `""` | Optional separate base URL for the `/api/retro/*` Game Store API (see [Retro Store API Spec](retro-store-api.md)). Leave empty (`""`) to inherit `wake_api_base`. |
-| `retro_token` | string | `""` | Optional separate Bearer token for `retro_api_base`. **Recommended:** leave blank and use `<config_dir>/retro_token` (`chmod 600`) or inherit `wake_token`. |
+| `wake_api_base` | string | `""` | Base URL of your [`kk-game-server`](https://github.com/kkoshelev/kk-game-server) instance (populated automatically on enrollment; empty in Standalone mode). |
+| `wake_token` | string | `""` | Bearer token for `kk-game-server` (stored automatically in `<config_dir>/wake_token` with `chmod 600` on enrollment; leave blank in `config.json`). |
+| `retro_api_base` | string | `""` | Base URL for `/api/retro/*` Game Store API (populated automatically on enrollment; inherits `server_url` / `wake_api_base` when empty). |
+| `retro_token` | string | `""` | Optional separate Bearer token for `retro_api_base` (inherits `wake_token` when enrolled with `kk-game-server`). |
 | `retro_store_enabled` | bool | `true` | Enable or disable the **`(X)` / `SELECT` Game Store** entry points on the `Retro` tab. |
 | `wake_eta_secs` | int | `90` | Expected wake/boot time in seconds for the wake progress bar (`10–300`). |
 | `streaming_tab_mode` | string | `"auto"` | Controls `Streaming` tab visibility: `"auto"` (show only when Wi-Fi is connected **and** `servers` is non-empty), `"show"` (always visible), or `"hide"` (pure offline retro mode; hides tab, hides disconnected Wi-Fi icon, and disables background server checks). |
@@ -52,18 +52,17 @@ See [config.example.json](../config.example.json) for a ready-to-edit template, 
 
 ## `servers` Array
 
-Configure zero or more Sunshine, Apollo, or Vibepollo streaming hosts (set `"servers": []` for a pure offline retro console — in `Auto` mode, the `Streaming` tab stays hidden even when Wi-Fi is connected):
+Empty (`[]`) in **Standalone** mode, and populated/synced automatically from `kk-game-server` (`GET /api/devices/me`) whenever the handheld is enrolled with `scope_streaming: true`:
 
 ```json
 "servers": [
   {
     "id": "pc1",
     "label": "PC 1",
-    "vm_name": "living-room-pc",
-    "host": "192.168.1.50",
+    "vm_name": "gaming-pc-1",
+    "host": "play.example.com",
     "http_port": 47989,
     "https_port": 47984,
-    "mac": "AA:BB:CC:DD:EE:01",
     "accent_rgb": 2282478
   }
 ]
@@ -71,13 +70,12 @@ Configure zero or more Sunshine, Apollo, or Vibepollo streaming hosts (set `"ser
 
 | Field | Required | Description |
 | :--- | :---: | :--- |
-| `id` | Yes | Unique server identifier. When using a Companion API, must match `vms[].id`. |
+| `id` | Yes | Unique server identifier matching `kk-game-server`'s `streaming.servers[].id`. |
 | `label` | Yes | Short pill badge shown on game cards (e.g., `"PC 1"`, `"GPU 2"`). |
 | `vm_name` | No | Friendly hostname for logs/diagnostics. |
-| `host` | Yes | LAN IP or WAN DNS hostname. |
-| `http_port` | No | GameStream HTTP port (default `47989`; offset `+10`/`+20` for additional hosts behind one WAN IP). |
+| `host` | Yes | Streaming hostname or address provided by `kk-game-server`. |
+| `http_port` | No | GameStream HTTP port (default `47989`). |
 | `https_port` | No | GameStream HTTPS port (default `http_port - 5`, e.g., `47984`). |
-| `mac` | No | Optional MAC address (`AA:BB:CC:DD:EE:FF`) used for direct LAN Wake-on-LAN magic packets in Direct Mode. |
 | `accent_rgb` | No | 24-bit RGB integer for fallback cover art gradients (e.g., `2282478` = `#22D3EE` cyan, `3462041` = `#34D399` emerald). |
 
 ---

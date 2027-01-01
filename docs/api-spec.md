@@ -1,10 +1,11 @@
-# Unified Companion & Enrollment API Specification
+# Unified Handheld API Specification (`kk-game-server`)
 
-When connected to a companion server (`server_url` / `wake_api_base`), **KK Game Box** speaks the unified Google AIP-style `/api/*` contract implemented by the reference server **[`kk-game-server`](https://github.com/kkoshelev/kk-game-server)**.
+When connected to **[`kk-game-server`](https://github.com/kkoshelev/kk-game-server)** (or any compatible server implementing this contract), **KK Game Box** speaks a unified Google AIP-style `/api/*` HTTP/JSON API.
 
 All `/api/*` responses use `camelCase` JSON fields, resource-oriented paths with AIP-136 custom verbs (`:wake`, `:closeApp`, `:pairClient`, `:poll`, `:leave`), AIP-159 `-` wildcards (`servers/-/apps`), and AIP-193 standard errors.
 
 > **Retro Game Store API:** For the online ROM catalog & download endpoints (`/api/retro/*`), see [retro-store-api.md](retro-store-api.md).
+> **Server Setup & Deployment:** See [`kk-game-server`](https://github.com/kkoshelev/kk-game-server) for Docker Compose, reverse proxy, Vibepollo/Sunshine, and Proxmox setup.
 
 ---
 
@@ -156,8 +157,7 @@ Invoked from **Settings → Server & Account → Leave Server**. Immediately rev
 
 ---
 
-## 4. Direct Mode & Protocol Quirks
+## 4. Streaming Protocol Notes
 
-1. **Direct Mode (`wake_api_base == ""`):** `kk-game-box` works without any companion server, probing stock Sunshine hosts directly via plain HTTP `/serverinfo`, sending LAN UDP Wake-on-LAN packets if `servers[].mac` is set, and fetching `/applist` + `/appasset` over mTLS.
-2. **Vibepollo / Apollo `/serverinfo`:** Always returns `<currentgame>0</currentgame>` in multi-client mode — in Companion API mode, `kk-game-box` treats `GET /api/streaming/servers` (`state`, `runningApp`, `pausedApp`, `activeSessions`) as authoritative.
-3. **Avoid touching `:47984` during active streams:** `SyncClient` pauses all background polling during active Moonlight streaming and caches server apps/covers via `/api/streaming/servers/-/apps` to avoid NVHTTPS socket contention.
+1. **Vibepollo / Apollo `/serverinfo`:** Multi-client hosts always report `<currentgame>0</currentgame>` on `/serverinfo` — `kk-game-box` treats `GET /api/streaming/servers` (`state`, `runningApp`, `pausedApp`, `activeSessions`) from `kk-game-server` as authoritative.
+2. **Avoid touching `:47984` during active streams:** `SyncClient` pauses all background polling during active Moonlight streaming and caches server apps/covers via `/api/streaming/servers/-/apps` to avoid NVHTTPS socket contention.
