@@ -1209,53 +1209,11 @@ EnrollmentPollResult SyncClient::PollEnrollment(const std::string& server_url,
     res.status = j.value("status", "pending");
     res.ok = true;
     if (res.status == "approved" && j.contains("provisioning") && j["provisioning"].is_object()) {
-      const auto& p = j["provisioning"];
       EnrollmentProvisioning prov;
-      prov.device_name = p.value("deviceName", "");
-      prov.device_token = p.value("deviceToken", "");
-      prov.server_url = NormalizeBaseUrl(p.value("serverUrl", base));
-      if (p.contains("branding") && p["branding"].is_object()) {
-        const auto& b = p["branding"];
-        prov.app_title = b.value("appTitle", "");
-        prov.host_label = b.value("hostLabel", "");
-        prov.icon_url = b.value("iconUrl", "");
+      if (ParseProvisioningJson(j["provisioning"].dump(), base, &prov)) {
+        res.has_provisioning = !prov.device_token.empty();
+        res.provisioning = std::move(prov);
       }
-      if (p.contains("scopes") && p["scopes"].is_object()) {
-        const auto& sc = p["scopes"];
-        prov.scope_retro = sc.value("retroStore", true);
-        prov.scope_streaming = sc.value("streaming", false);
-        if (sc.contains("allowedServers") && sc["allowedServers"].is_array()) {
-          for (const auto& sid : sc["allowedServers"]) {
-            if (sid.is_string()) prov.allowed_servers.push_back(sid.get<std::string>());
-          }
-        }
-      }
-      if (p.contains("tierOverride") && p["tierOverride"].is_number_integer()) {
-        prov.tier_override = std::clamp(p["tierOverride"].get<int>(), 0, 3);
-      }
-      prov.retro_store_enabled = p.value("retroStoreEnabled", prov.scope_retro);
-      prov.retro_api_base = NormalizeBaseUrl(p.value("retroApiBase", ""));
-      prov.streaming_tab_mode = p.value("streamingTabMode", prov.scope_streaming ? "auto" : "off");
-      prov.wake_api_base = NormalizeBaseUrl(p.value("wakeApiBase", ""));
-
-      if (p.contains("servers") && p["servers"].is_array()) {
-        int idx = 0;
-        for (const auto& sj : p["servers"]) {
-          ++idx;
-          ServerConfig sc;
-          sc.id = sj.value("id", "pc" + std::to_string(idx));
-          sc.label = sj.value("label", "PC " + std::to_string(idx));
-          sc.vm_name = sj.value("vmName", sj.value("vm_name", sc.id));
-          sc.host = sj.value("host", "");
-          sc.http_port = sj.value("httpPort", sj.value("http_port", 47989));
-          sc.https_port = sj.value("httpsPort", sj.value("https_port", std::max(1, sc.http_port - 5)));
-          sc.mac = sj.value("mac", "");
-          sc.accent_rgb = sj.value("accentRgb", sj.value("accent_rgb", (idx % 2 == 1) ? 0x22D3EEu : 0x34D399u));
-          if (!sc.id.empty() && !sc.host.empty()) prov.servers.push_back(std::move(sc));
-        }
-      }
-      res.has_provisioning = !prov.device_token.empty();
-      res.provisioning = std::move(prov);
     }
   } catch (...) {
     res.ok = false;

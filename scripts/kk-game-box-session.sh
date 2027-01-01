@@ -16,6 +16,10 @@ ingest_provision() {
   [ -d "$PROV_DIR" ] || return 0
 
   mkdir -p /storage/.config/kk-game-box /storage/.cache/moonlight
+  if [ -f "$PROV_DIR/provision.json" ]; then
+    tr -d '\r' < "$PROV_DIR/provision.json" > /storage/.config/kk-game-box/provision.json
+    chmod 600 /storage/.config/kk-game-box/provision.json 2>/dev/null || true
+  fi
   if [ -f "$PROV_DIR/config.json" ]; then
     cp -f "$PROV_DIR/config.json" /storage/.config/kk-game-box/config.json
     chmod 600 /storage/.config/kk-game-box/config.json 2>/dev/null || true

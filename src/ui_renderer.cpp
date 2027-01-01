@@ -943,6 +943,8 @@ void UiRenderer::RenderBottomBar(const SystemSnapshot& snap, const RetroLibrary&
       items.push_back({true, "A", wide ? "Open System" : "Open", kGold, kGold, kTextSecondary});
       if (IsRetroStoreAvailable(cfg, snap)) {
         items.push_back({true, "X", wide ? "Game Store" : "Store", kSky, kSkySoft, kSkySoft});
+      } else if (!IsDeviceEnrolled(cfg)) {
+        items.push_back({true, "X", wide ? "Connect Server" : "Connect", kSky, kSkySoft, kSkySoft});
       }
       items.push_back({false, "L1/R1", wide ? "Switch Tab" : "Tabs", kBorderMuted, kTextWhite, kTextSecondary});
       items.push_back({true, "Y", wide ? "Rescan SD" : "Rescan", kGold, kGold, kTextSecondary});
@@ -1580,8 +1582,9 @@ void UiRenderer::RenderRetroSystemsGrid(const SystemSnapshot& snap, const RetroL
     bool mention_streaming =
         (!cfg.servers.empty() && !snap.wifi.connected &&
          cfg.streaming_tab_mode != StreamingTabMode::AlwaysHide);
+    bool show_connect_hint = (!store_avail && !IsDeviceEnrolled(cfg));
     int pw = std::min(width_ - 48, 560);
-    int ph = (mention_streaming || store_avail) ? 246 : 216;
+    int ph = (mention_streaming || store_avail || show_connect_hint) ? 246 : 216;
     int px = (width_ - pw) / 2;
     int py = top_y + (bot_y - top_y - ph) / 2;
     gfx_.DrawGlowBox(px, py, pw, ph, 16.0f, 12, kGold, 35);
@@ -1596,6 +1599,13 @@ void UiRenderer::RenderRetroSystemsGrid(const SystemSnapshot& snap, const RetroL
     if (store_avail && !ui.retro_scanning) {
       DrawHairline(px + 48, py + ph - 62, px + pw - 48, kHairline, 220);
       DrawText(font_bold_, "Press (X) to browse & download games from Game Store.",
+               width_ / 2, py + ph - 44, kSkySoft, 255, pw - 40, true);
+    } else if (show_connect_hint && !ui.retro_scanning) {
+      DrawHairline(px + 48, py + ph - 62, px + pw - 48, kHairline, 220);
+      DrawText(font_bold_,
+               snap.wifi.connected
+                   ? "Press (X) to connect a Server (Game Store & PC Streaming)."
+                   : "Press (X) to set up Wi-Fi and connect a Server.",
                width_ / 2, py + ph - 44, kSkySoft, 255, pw - 40, true);
     } else if (mention_streaming && !ui.retro_scanning) {
       DrawHairline(px + 48, py + ph - 62, px + pw - 48, kHairline, 220);

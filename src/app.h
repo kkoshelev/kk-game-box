@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace kk {
 
@@ -182,6 +183,8 @@ class App {
   bool autopair_active_ = false;
   std::optional<GameEntry> autopair_launch_game_;
   std::future<std::pair<bool, std::string>> autopair_future_;
+  std::unordered_set<std::string> bg_autopair_attempted_;
+  std::future<std::pair<bool, std::string>> bg_autopair_future_;
 
   std::future<RetroLibrary> retro_scan_future_;
 

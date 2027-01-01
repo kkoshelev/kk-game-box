@@ -1148,6 +1148,7 @@ void App::TickEnrollmentAsync() {
     if (pr.status == "approved" && pr.has_provisioning) {
       enroll_active_ = false;
       if (ApplyEnrollmentProvisioning(&cfg_, pr.provisioning, opts_.config_path)) {
+        bg_autopair_attempted_.clear();
         sync_->UpdateConfig(cfg_);
         if (store_) store_->UpdateConfig(cfg_, EffectiveHardwareTier(cfg_, device_));
         if (downloads_) downloads_->UpdateConfig(cfg_);
@@ -1217,6 +1218,7 @@ void App::TickLeaveServerAsync() {
   auto res = leave_server_future_.get();
   // Always clear local credentials cleanly even if server was unreachable (user explicitly chose Leave)
   ClearEnrolledCredentials(&cfg_, opts_.config_path);
+  bg_autopair_attempted_.clear();
   sync_->UpdateConfig(cfg_);
   if (store_) store_->UpdateConfig(cfg_, EffectiveHardwareTier(cfg_, device_));
   if (downloads_) downloads_->UpdateConfig(cfg_);
@@ -1294,6 +1296,40 @@ void App::StartAutoPairHostsAsync(const std::string& single_server_id,
 }
 
 void App::TickAutoPairAsync() {
+  // Poll silent background auto-pair (auto-pairs card-burned or newly enrolled devices when a host is awake)
+  if (bg_autopair_future_.valid()) {
+    if (bg_autopair_future_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+      auto bg = bg_autopair_future_.get();
+      if (bg.first) {
+        std::fprintf(stderr, "[autopair] background pairing succeeded: %s\n", bg.second.c_str());
+        std::fflush(stderr);
+        sync_->TriggerRefresh(/*include_apps=*/true);
+      } else if (!bg.second.empty()) {
+        std::fprintf(stderr, "[autopair] background pairing skipped/deferred: %s\n", bg.second.c_str());
+        std::fflush(stderr);
+      }
+      needs_redraw_ = true;
+    }
+  } else if (!opts_.demo_mode && !autopair_active_ && !autopair_future_.valid() &&
+             cfg_.scope_streaming && !EffectiveServerUrl(cfg_).empty() &&
+             !cfg_.servers.empty() && ui_.modal == ModalType::None && !stream_overlay_visible_) {
+    SystemSnapshot snap = sync_->GetSnapshot();
+    if (snap.wifi.connected && !snap.host.token_revoked && !snap.host.streaming_forbidden) {
+      for (const auto& s : snap.servers) {
+        if (s.ready && !s.paired_locally && bg_autopair_attempted_.count(s.id) == 0) {
+          bg_autopair_attempted_.insert(s.id);
+          std::string sid = s.id;
+          bg_autopair_future_ = std::async(std::launch::async, [this, sid]() {
+            std::string err;
+            bool ok = sync_->EnsureServerPaired(sid, &err);
+            return std::make_pair(ok, ok ? sid : err);
+          });
+          break;
+        }
+      }
+    }
+  }
+
   if (!autopair_future_.valid()) return;
   if (autopair_future_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
   auto res = autopair_future_.get();
@@ -2547,6 +2583,25 @@ void App::HandleRetroAction(Action act, const SystemSnapshot& snap) {
   int n_sys = static_cast<int>(systems.size());
 
   if (!ui_.retro_in_games) {
+    if (act == Action::ActionX && !IsRetroStoreAvailable(cfg_, snap) && !IsDeviceEnrolled(cfg_)) {
+      StopRetroVideoPreview();
+      if (snap.wifi.connected || opts_.demo_mode) {
+        std::string cur_url = EffectiveServerUrl(cfg_);
+        ui_.enroll_url_draft = cur_url.empty() ? "https://" : cur_url;
+        ui_.osk_row = 1;
+        ui_.osk_col = 2;
+        ui_.modal = ModalType::EnrollUrl;
+      } else {
+        ui_.active_tab = Tab::Settings;
+        ui_.settings_view = SettingsView::Wifi;
+        ui_.settings_selected = 0;
+        ui_.wifi_selected = 0;
+        ui_.wifi_kbd_open = false;
+        ui_.wifi_focus_kbd = false;
+        ui_.wifi_status_banner = "Connect to Wi-Fi, then open Server & Account to link a server.";
+      }
+      return;
+    }
     if (act == Action::ActionX && IsRetroStoreAvailable(cfg_, snap)) {
       StopRetroVideoPreview();
       std::string cur_sys_id;

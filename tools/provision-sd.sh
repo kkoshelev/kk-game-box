@@ -13,6 +13,7 @@ set -euo pipefail
 
 BOOT_MOUNT=""
 STORAGE_MOUNT=""
+PROVISION_JSON=""
 CONFIG_FILE=""
 BRAND_ICON=""
 CERT_DIR=""
@@ -25,17 +26,18 @@ usage() {
 Usage: provision-sd.sh (--boot <rocknix-fat32-mount> | --storage <expanded-storage-mount>) [options]
 
 Target (choose one):
-  --boot <dir>         Mounted ROCKNIX FAT32 boot partition (e.g. /media/user/ROCKNIX) [Recommended]
-  --storage <dir>      Already-expanded ROCKNIX STORAGE ext4 partition (refuses unexpanded cards)
+  --boot <dir>            Mounted ROCKNIX FAT32 boot partition (e.g. /media/user/ROCKNIX) [Recommended]
+  --storage <dir>         Already-expanded ROCKNIX STORAGE ext4 partition (refuses unexpanded cards)
 
 Options:
-  --config <file>      Path to config.json
-  --brand-icon <png>   Optional custom PNG brand icon
-  --cert-dir <dir>     Directory containing paired client.pem, key.pem, uniqueid.dat, client.p12
-  --wake-token <file>  Optional file containing Companion API Bearer token
-  --wifi-nm <file>     Optional NetworkManager .nmconnection profile
-  --ssh-key <file>     Optional SSH authorized_keys file
-  -h, --help           Show this help
+  --provision-json <file> Self-contained kk-game-server provision.json (zero-touch token + server + auto-pair)
+  --config <file>         Path to legacy config.json
+  --brand-icon <png>      Optional custom PNG brand icon
+  --cert-dir <dir>        Optional legacy Moonlight cert directory (not needed with provision.json + auto-pair)
+  --wake-token <file>     Optional legacy file containing Companion API Bearer token
+  --wifi-nm <file>        Optional NetworkManager .nmconnection profile
+  --ssh-key <file>        Optional SSH authorized_keys file
+  -h, --help              Show this help
 EOF
 }
 
@@ -43,6 +45,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --boot) BOOT_MOUNT="$2"; shift 2 ;;
     --storage) STORAGE_MOUNT="$2"; shift 2 ;;
+    --provision-json) PROVISION_JSON="$2"; shift 2 ;;
     --config) CONFIG_FILE="$2"; shift 2 ;;
     --brand-icon) BRAND_ICON="$2"; shift 2 ;;
     --cert-dir) CERT_DIR="$2"; shift 2 ;;
@@ -67,6 +70,10 @@ if [[ -n "$BOOT_MOUNT" ]]; then
   PROV="${BOOT_MOUNT}/kk-provision"
   mkdir -p "$PROV"
 
+  if [[ -n "$PROVISION_JSON" ]]; then
+    cp -f "$PROVISION_JSON" "${PROV}/provision.json"
+    echo "Staged provision.json -> ${PROV}/provision.json"
+  fi
   if [[ -n "$CONFIG_FILE" ]]; then
     cp -f "$CONFIG_FILE" "${PROV}/config.json"
     echo "Staged config.json -> ${PROV}/config.json"
@@ -117,6 +124,11 @@ fi
 
 CFG_DIR="${STORAGE_MOUNT}/.config/kk-game-box"
 mkdir -p "$CFG_DIR" "${STORAGE_MOUNT}/games-internal/roms"
+
+if [[ -n "$PROVISION_JSON" ]]; then
+  install -m 0600 "$PROVISION_JSON" "${CFG_DIR}/provision.json"
+  echo "Installed provision.json (0600) -> ${CFG_DIR}/provision.json"
+fi
 
 if [[ -n "$CONFIG_FILE" ]]; then
   install -m 0644 "$CONFIG_FILE" "${CFG_DIR}/config.json"

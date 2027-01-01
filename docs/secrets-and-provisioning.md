@@ -143,8 +143,34 @@ Skip for friend consoles (they will land cleanly on the in-app Wi-Fi tab on firs
 
 ## Flashing, Provisioning & Pre-Loading ROMs (`tools/burn-sd.sh` & `tools/provision-sd.sh`)
 
-### Method 1 — Single-Pass Linux Burn + Provisioning + Boot-Card ROMs (Recommended)
-On a Linux workstation with an SD card reader, [`tools/burn-sd.sh`](../tools/burn-sd.sh) prepares a complete, ready-to-boot card in **one pass** — burning the `.img.gz`, staging FAT32 `/kk-provision/`, expanding Partition 2 (`STORAGE`) offline (`parted` + `e2fsck` + `resize2fs` + `tune2fs -U random`), removing `.please_resize_me`, and pre-populating `STORAGE/games-internal/roms/` (either from a pre-staged directory via `--roms-dir` or a curated manifest via `--rom-list` + `--rom-master`):
+### Method 1 — Zero-Touch Card-Burn Provisioning (No Manual Certs or Tokens — Recommended for Fleet)
+With [`kk-game-server`](https://github.com/kkoshelev/kk-game-server), you never need to pre-pair Moonlight certificates or hand-edit `config.json` per card:
+
+- **Option 1A — Single-Command Linux Burn (`tools/burn-sd.sh --enroll-server` or `--fleet`):**
+  Save your local defaults once in `~/.kk-fleet.env` (`chmod 600`, never committed to Git):
+  ```bash
+  KK_SERVER_URL="https://play.example.com"
+  KK_ADMIN_HEADER="X-Play-Admin: 1"
+  KK_WIFI_NM="$HOME/.rocknix/prebake/NetworkManager/system-connections/MyHomeWiFi.nmconnection"
+  KK_SSH_KEY="$HOME/.ssh/id_ed25519.pub"
+  KK_ROMS_DIR="/path/to/staged-showcase-roms"
+  ```
+  Then flash, mint a fresh per-device token (`POST /api/devices`), stage `kk-provision/provision.json`, expand `STORAGE`, and copy showcase ROMs in **one pass**:
+  ```bash
+  sudo ./tools/burn-sd.sh \
+    --image /path/to/ROCKNIX-RK3566.aarch64-YYYYMMDD-Generic.img.gz \
+    --device /dev/sdX \
+    --fleet \
+    --device-name rg503-livingroom \
+    --scopes retro,streaming
+  ```
+- **Option 1B — Cross-Platform Web Admin Zip (`kk-provision.zip`):**
+  In `kk-game-server` → **Admin → Devices → Manual Token**, create a device and click **Download `kk-provision.zip`**. After flashing the generic `.img.gz` with Balena Etcher / Rufus, unzip `kk-provision.zip` directly onto the **`ROCKNIX`** FAT32 boot partition.
+
+On Boot 1, `kk-game-box-session.sh` copies `/flash/kk-provision/provision.json` into `/storage/.config/kk-game-box/provision.json` (`0600`) and wipes `/flash/kk-provision/`; `kk-game-box` ingests `provision.json` into `wake_token` (`0600`) + `config.json`, deletes `provision.json` (burn-after-read), and **auto-pairs Moonlight in the background** via `:pairClient` as soon as a streaming host is awake.
+
+### Method 2 — Legacy Manual Cert / Token Provisioning (`tools/burn-sd.sh` / `tools/provision-sd.sh`)
+For standalone/Direct Mode or pre-paired certs without `kk-game-server`:
 
 ```bash
 sudo ./tools/burn-sd.sh \
@@ -155,21 +181,13 @@ sudo ./tools/burn-sd.sh \
   --roms-dir /path/to/staged-showcase-roms
 ```
 
-Because `burn-sd.sh` **never creates `.config/`, `.cache/`, or `.configured` on `STORAGE`**, ROCKNIX still executes a 100% clean first-boot initialization (`userconfig-setup` + `/flash/kk-provision/` ingestion + automatic cleanup of `/flash/kk-provision/`) on Boot 1, and lands straight in **`Retro`** with all pre-loaded games, box art, and `.mp4` videos ready offline — with no extra resize reboot and no second card pull.
-
-### Method 2 — Cross-Platform FAT32 Drop-In Only (`tools/provision-sd.sh --boot`)
-On Windows, macOS, or when flashing without pre-loaded ROMs, flash the base `.img.gz`, **leave unexpanded Partition 2 (`STORAGE`) untouched** (writing `.config` or `.cache` onto unexpanded `STORAGE` blocks ROCKNIX's on-device `fs-resize`), and stage per-device files onto Partition 1 (**`ROCKNIX`**, FAT32) inside `kk-provision/`:
+Or stage FAT32 drop-in files onto an already-flashed `ROCKNIX` boot partition:
 
 ```bash
 ./tools/provision-sd.sh \
   --boot /media/$USER/ROCKNIX \
-  --config /path/to/my-config.json \
-  --cert-dir ~/.rocknix/devices/handheld-1/moonlight-cache \
-  --wake-token ~/.rocknix/devices/handheld-1/wake_token \
-  --brand-icon /path/to/optional-custom-logo.png \
+  --provision-json /path/to/provision-handheld-1.json \
   --wifi-nm ~/.rocknix/prebake/NetworkManager/system-connections/MyHomeWiFi.nmconnection
 ```
 
-On Boot 1, ROCKNIX cleanly expands `STORAGE` to 100% of the card and reboots; on Boot 2, `kk-game-box-session.sh` automatically installs everything from `/flash/kk-provision/` into `/storage/` (`chmod 600`), creates `/storage/games-internal/roms/`, and deletes `/flash/kk-provision/` so secrets do not remain on FAT32.
-
-Omit `--wake-token`, `--brand-icon`, or `--wifi-nm` when not needed (e.g., Direct Mode or friend consoles). For already-booted/expanded cards on Linux, `--storage /media/$USER/STORAGE` is also supported (and refuses to run if `.please_resize_me` is still present).
+Because `burn-sd.sh` **never creates `.config/`, `.cache/`, or `.configured` on `STORAGE`**, ROCKNIX still executes a 100% clean first-boot initialization on Boot 1, and lands straight in **`Retro`** with all pre-loaded games ready offline. For already-booted/expanded cards on Linux, `--storage /media/$USER/STORAGE` is also supported (and refuses to run if `.please_resize_me` is still present).

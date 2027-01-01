@@ -48,19 +48,15 @@ std::string RunCmdCapture(const char* cmd) {
   return out;
 }
 
-std::vector<ServerConfig> DefaultServers() {
-  return {
-      ServerConfig{
-          "pc1",
-          "PC 1",
-          "gaming-pc-1",
-          "192.168.1.50",
-          47989,
-          47984,
-          "",
-          0x22D3EE,  // cyan
-      },
-  };
+std::string NormalizeUrlSimple(std::string url) {
+  while (!url.empty() && std::isspace(static_cast<unsigned char>(url.front()))) url.erase(url.begin());
+  while (!url.empty() && (std::isspace(static_cast<unsigned char>(url.back())) || url.back() == '/')) {
+    url.pop_back();
+  }
+  if (!url.empty() && url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+    url = "https://" + url;
+  }
+  return url;
 }
 
 }  // namespace
@@ -161,7 +157,9 @@ LayoutMode SelectLayoutMode(int width, int height) {
 
 AppConfig LoadAppConfig(const std::string& config_path) {
   AppConfig cfg;
-  cfg.servers = DefaultServers();
+  // Clean unconfigured boot starts with zero servers (offline Retro-first; no broken placeholder host).
+  cfg.servers.clear();
+  cfg.scope_streaming = false;
 
   // Pick sensible defaults when running on desktop vs ROCKNIX (/storage)
   if (!fs::exists("/storage")) {
@@ -179,11 +177,15 @@ AppConfig LoadAppConfig(const std::string& config_path) {
   std::string path = !config_path.empty()
                          ? config_path
                          : (!env_cfg.empty() ? env_cfg : (cfg.config_dir + "/config.json"));
+  if ((!config_path.empty() || !env_cfg.empty()) && fs::path(path).has_parent_path()) {
+    cfg.config_dir = fs::path(path).parent_path().string();
+  }
   std::ifstream f(path);
   if (!f) {
     // Also check standalone token file if present
     std::string tok = ReadTrimmedFile(cfg.config_dir + "/wake_token");
     if (!tok.empty()) cfg.wake_token = tok;
+    IngestPendingProvisionFile(&cfg, config_path);
     return cfg;
   }
 
@@ -275,12 +277,12 @@ AppConfig LoadAppConfig(const std::string& config_path) {
         sc.id = sj.value("id", "pc" + std::to_string(idx));
         sc.label = sj.value("label", "PC " + std::to_string(idx));
         sc.vm_name = sj.value("vm_name", sc.id);
-        sc.host = sj.value("host", "192.168.1.50");
+        sc.host = sj.value("host", "");
         sc.http_port = sj.value("http_port", 47989);
         sc.https_port = sj.value("https_port", sc.http_port - 5);
         sc.mac = sj.value("mac", "");
         sc.accent_rgb = sj.value("accent_rgb", (idx % 2 == 1) ? 0x22D3EEu : 0x34D399u);
-        cfg.servers.push_back(sc);
+        if (!sc.host.empty()) cfg.servers.push_back(sc);
       }
     }
   } catch (...) {
@@ -296,6 +298,7 @@ AppConfig LoadAppConfig(const std::string& config_path) {
     if (!rtok.empty()) cfg.retro_token = rtok;
   }
 
+  IngestPendingProvisionFile(&cfg, config_path);
   return cfg;
 }
 
@@ -395,6 +398,70 @@ bool WriteSecureTokenFile(const std::string& path, const std::string& token) {
   }
 }
 
+bool ParseProvisioningJson(const std::string& json_text,
+                           const std::string& fallback_server_url,
+                           EnrollmentProvisioning* out_prov) {
+  if (!out_prov || json_text.empty()) return false;
+  try {
+    json root = json::parse(json_text);
+    const json& p = (root.contains("provisioning") && root["provisioning"].is_object())
+                        ? root["provisioning"]
+                        : root;
+    if (!p.is_object()) return false;
+
+    EnrollmentProvisioning prov;
+    prov.device_name = p.value("deviceName", "");
+    prov.device_token = p.value("deviceToken", "");
+    prov.server_url = NormalizeUrlSimple(p.value("serverUrl", fallback_server_url));
+    if (p.contains("branding") && p["branding"].is_object()) {
+      const auto& b = p["branding"];
+      prov.app_title = b.value("appTitle", "");
+      prov.host_label = b.value("hostLabel", "");
+      prov.icon_url = b.value("iconUrl", "");
+    }
+    if (p.contains("scopes") && p["scopes"].is_object()) {
+      const auto& sc = p["scopes"];
+      prov.scope_retro = sc.value("retroStore", true);
+      prov.scope_streaming = sc.value("streaming", false);
+      if (sc.contains("allowedServers") && sc["allowedServers"].is_array()) {
+        for (const auto& sid : sc["allowedServers"]) {
+          if (sid.is_string()) prov.allowed_servers.push_back(sid.get<std::string>());
+        }
+      }
+    }
+    if (p.contains("tierOverride") && p["tierOverride"].is_number_integer()) {
+      prov.tier_override = std::clamp(p["tierOverride"].get<int>(), 0, 3);
+    }
+    prov.retro_store_enabled = p.value("retroStoreEnabled", prov.scope_retro);
+    prov.retro_api_base = NormalizeUrlSimple(p.value("retroApiBase", ""));
+    prov.streaming_tab_mode = p.value("streamingTabMode", prov.scope_streaming ? "auto" : "off");
+    prov.wake_api_base = NormalizeUrlSimple(p.value("wakeApiBase", ""));
+
+    if (p.contains("servers") && p["servers"].is_array()) {
+      int idx = 0;
+      for (const auto& sj : p["servers"]) {
+        ++idx;
+        ServerConfig sc;
+        sc.id = sj.value("id", "pc" + std::to_string(idx));
+        sc.label = sj.value("label", "PC " + std::to_string(idx));
+        sc.vm_name = sj.value("vmName", sj.value("vm_name", sc.id));
+        sc.host = sj.value("host", "");
+        sc.http_port = sj.value("httpPort", sj.value("http_port", 47989));
+        sc.https_port = sj.value("httpsPort", sj.value("https_port", std::max(1, sc.http_port - 5)));
+        sc.mac = sj.value("mac", "");
+        sc.accent_rgb = sj.value("accentRgb", sj.value("accent_rgb", (idx % 2 == 1) ? 0x22D3EEu : 0x34D399u));
+        if (!sc.id.empty() && !sc.host.empty()) prov.servers.push_back(std::move(sc));
+      }
+    }
+
+    if (prov.device_token.empty() && prov.server_url.empty()) return false;
+    *out_prov = std::move(prov);
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
 bool ApplyEnrollmentProvisioning(AppConfig* cfg, const EnrollmentProvisioning& prov,
                                  const std::string& config_path) {
   if (!cfg) return false;
@@ -425,6 +492,33 @@ bool ApplyEnrollmentProvisioning(AppConfig* cfg, const EnrollmentProvisioning& p
   cfg->servers = prov.servers;
 
   return SaveAppConfig(*cfg, config_path);
+}
+
+bool IngestPendingProvisionFile(AppConfig* cfg, const std::string& config_path) {
+  if (!cfg || cfg->config_dir.empty()) return false;
+  std::error_code ec;
+  std::string prov_path = cfg->config_dir + "/provision.json";
+  if (!fs::exists(prov_path, ec) || !fs::is_regular_file(prov_path, ec)) return false;
+
+  std::ifstream in(prov_path, std::ios::binary);
+  if (!in) return false;
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  in.close();
+
+  EnrollmentProvisioning prov;
+  if (!ParseProvisioningJson(ss.str(), "", &prov)) {
+    std::fprintf(stderr, "[config] Ignoring invalid provision.json at %s\n", prov_path.c_str());
+    return false;
+  }
+  bool ok = ApplyEnrollmentProvisioning(cfg, prov, config_path);
+  if (ok) {
+    fs::remove(prov_path, ec);
+    std::fprintf(stderr, "[config] Ingested provision.json for '%s' (%s) and wiped source file\n",
+                 cfg->enrolled_device_name.c_str(), cfg->server_url.c_str());
+    std::fflush(stderr);
+  }
+  return ok;
 }
 
 bool ClearEnrolledCredentials(AppConfig* cfg, const std::string& config_path) {
